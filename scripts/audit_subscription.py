@@ -1663,6 +1663,7 @@ def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
             entry: dict = {
                 "name": None,
                 "type": None,
+                "server": None,
                 "packet_encoding": None,
                 "dialer_proxy": None,
                 "is_flow": True,
@@ -1680,6 +1681,8 @@ def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
                     entry["name"] = v
                 elif k == "type":
                     entry["type"] = v.lower()
+                elif k == "server":
+                    entry["server"] = v
                 elif k == "packet-encoding":
                     entry["packet_encoding"] = v.lower()
                 elif k == "dialer-proxy":
@@ -1696,6 +1699,7 @@ def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
             cur = {
                 "name": None,
                 "type": None,
+                "server": None,
                 "packet_encoding": None,
                 "dialer_proxy": None,
                 "is_flow": False,
@@ -1714,6 +1718,8 @@ def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
                 elif k0 == "type":
                     cur["type"] = v0.lower()
                     cur["type_line_idx"] = 0
+                elif k0 == "server":
+                    cur["server"] = v0
                 elif k0 == "packet-encoding":
                     cur["packet_encoding"] = v0.lower()
                     cur["packet_encoding_line_idx"] = 0
@@ -1738,6 +1744,8 @@ def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
                     elif k == "type":
                         cur["type"] = v.lower()
                         cur["type_line_idx"] = len(cur["lines"]) - 1
+                    elif k == "server":
+                        cur["server"] = v
                     elif k == "packet-encoding":
                         cur["packet_encoding"] = v.lower()
                         cur["packet_encoding_line_idx"] = len(cur["lines"]) - 1

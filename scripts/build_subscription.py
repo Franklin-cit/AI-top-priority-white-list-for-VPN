@@ -1581,6 +1581,32 @@ def _build_inline_rule_providers_yaml(bundles: dict[str, object]) -> list[str]:
     return lines
 
 
+def _extract_auto_direct_proxy_cidrs(proxy_entries: list[dict]) -> tuple[str, ...]:
+    """Extract unique non-LAN literal IPv4/IPv6 server addresses from parsed proxies: entries."""
+    lan_v4 = tuple(ipaddress.ip_network(c, strict=False) for c in LAN_IPV4_CIDRS)
+    lan_v6 = tuple(ipaddress.ip_network(c, strict=False) for c in LAN_IPV6_CIDRS)
+    result: list[str] = []
+    seen: set[str] = set()
+    for entry in proxy_entries:
+        raw_srv = (entry.get("server") or "").strip()
+        if not raw_srv:
+            continue
+        if raw_srv.startswith("[") and raw_srv.endswith("]"):
+            raw_srv = raw_srv[1:-1].strip()
+        try:
+            ip = ipaddress.ip_address(raw_srv)
+        except ValueError:
+            continue
+        lan_nets = lan_v6 if ip.version == 6 else lan_v4
+        if any(ip in net for net in lan_nets):
+            continue
+        cidr = str(ipaddress.ip_network(f"{ip}/{128 if ip.version == 6 else 32}", strict=False))
+        if cidr not in seen:
+            seen.add(cidr)
+            result.append(cidr)
+    return tuple(result)
+
+
 def build_flclash(
     out_path: pathlib.Path,
     base_yaml: pathlib.Path,
@@ -1590,6 +1616,7 @@ def build_flclash(
     strict_auth0: bool = True,
     drop_geoip_cn: bool = False,
     direct_cidrs: tuple[str, ...] = (),
+    auto_direct_proxy_ips: bool = False,
 ) -> int:
     """Build a pure-DLC single-file FlClash/Mihomo .yaml keeping ONLY proxies, optional proxy-providers, and proxy-groups from --base."""
     raw_lines = base_yaml.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1633,6 +1660,21 @@ def build_flclash(
     } | {
         info["proxy"] for info in raw_provider_entries.values() if info.get("proxy")
     }
+
+    effective_direct_cidrs = list(direct_cidrs)
+    if auto_direct_proxy_ips:
+        auto_cidrs = _extract_auto_direct_proxy_cidrs(raw_proxy_entries)
+        if auto_cidrs:
+            print(
+                f"[INFO]  Auto-detected {len(auto_cidrs)} proxy server IP(s) from --base for Layer 1 DIRECT: "
+                + ", ".join(auto_cidrs)
+            )
+            for cidr in auto_cidrs:
+                if cidr not in effective_direct_cidrs:
+                    effective_direct_cidrs.append(cidr)
+        else:
+            print("[INFO]  --auto-direct-proxy-ips: no non-LAN literal IP proxy servers found in --base")
+
     proxy_lines = _harden_flclash_proxies(blocks.get("proxies", []))
     proxy_provider_lines = _harden_flclash_proxy_providers(blocks.get("proxy-providers", []))
     group_lines = _harden_flclash_proxy_groups(
@@ -1651,7 +1693,7 @@ def build_flclash(
         apple_mode=apple_mode,
         strict_auth0=strict_auth0,
         drop_geoip_cn=drop_geoip_cn,
-        direct_cidrs=direct_cidrs,
+        direct_cidrs=tuple(effective_direct_cidrs),
     )
 
     head_lines: list[str] = [*top_scalars, "", *profile_lines, ""]
@@ -1745,7 +1787,12 @@ def main(argv: list[str] | None = None) -> int:
         "--direct-cidr",
         action="append",
         default=[],
-        help="Optional IPv4/IPv6 IP or CIDR to pin DIRECT at Layer 1 (anti-loopback for self-hosted VPS IP)",
+        help="Optional IPv4/IPv6 IP or CIDR to pin DIRECT at Layer 1 (anti-loopback for self-hosted VPS IP; repeatable)",
+    )
+    parser.add_argument(
+        "--auto-direct-proxy-ips",
+        action="store_true",
+        help="For --mode flclash: automatically pin non-LAN literal IPv4/IPv6 server addresses from --base proxies: as Layer 1 DIRECT (anti-loopback for multi-VPS/relay setups)",
     )
     parser.add_argument("--name", default="Hardened-iOS-Shadowrocket", help="Shadowrocket #!name header")
     parser.add_argument("--desc", default="", help="Shadowrocket #!desc header")
@@ -1784,6 +1831,13 @@ def main(argv: list[str] | None = None) -> int:
     direct_cidrs = tuple(validated_direct_cidrs)
 
     if args.mode == "sr":
+        if args.auto_direct_proxy_ips:
+            print(
+                "[ERROR] --auto-direct-proxy-ips is only supported with --mode flclash "
+                "(for --mode sr, pass --direct-cidr <IP>/32 explicitly)",
+                file=sys.stderr,
+            )
+            return 2
         return build_shadowrocket(
             out_path=args.out,
             dlc_source=args.dlc_source,
@@ -1807,6 +1861,7 @@ def main(argv: list[str] | None = None) -> int:
         strict_auth0=strict_auth0,
         drop_geoip_cn=args.drop_geoip_cn,
         direct_cidrs=direct_cidrs,
+        auto_direct_proxy_ips=args.auto_direct_proxy_ips,
     )
 
 

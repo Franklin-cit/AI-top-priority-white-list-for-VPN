@@ -33,7 +33,7 @@
 | **Apple 默认分流** | **情况 B（`--apple b`）**：Apple 全生态走代理（可传 `--apple a` 切换） | **情况 A（`--apple a`）**：仅 Apple Intelligence / News / TV+ / Siri / Safari OHTTP 走代理，App Store 与 iCloud 直连 |
 | **微软与 Windows 更新** | `cn.bing.com` / `bing@cn` / Windows NCSI / 微软 Akamai 专用 CDN / `windowsupdate.com` / `microsoft.com` / `office.com` 直连；国际 `bing.com` / Copilot / OneDrive 核心 8 域走代理 | 与 FlClash 保持一致的微软直连与代理精确拆分 |
 | **QUIC 与微信/QQ UDP** | 第 1.5 层：腾讯广告 UDP 443 `REJECT` → QQ/微信 8 域及 9 个微信/QQ 进程裸 IP `GEOIP,CN` 白名单 `DIRECT` → 其余 UDP 443 与 `:8567`（`SRC`/`DST`）`REJECT` | `[General]` 设 `block-quic = all-proxy` + 第 1.5 层：腾讯广告 UDP `REJECT-NO-DROP` → QQ/微信 8 域 UDP `DIRECT` → 其余 UDP 443 与 `DEST-PORT,8567` `REJECT-NO-DROP` |
-| **自建 VPS 防回环** | 支持 `--direct-cidr <VPS_IP>/32` 置顶第 1 层 `DIRECT,no-resolve` | 支持 `--direct-cidr <VPS_IP>/32` 置顶第 1 层 `DIRECT,no-resolve` |
+| **自建 VPS 防回环** | 支持 `--direct-cidr <VPS_IP>/32`（可多次传入）或 `--auto-direct-proxy-ips` 自动提取 `--base` 节点 IP 置顶第 1 层 `DIRECT,no-resolve` | 支持 `--direct-cidr <VPS_IP>/32`（可多次传入）置顶第 1 层 `DIRECT,no-resolve` |
 
 ---
 
@@ -65,6 +65,9 @@ AI-top-priority-white-list-for-VPN/
 ├── README.md                                  # 项目总览、架构说明与快速上手
 ├── SKILL.md                                   # AI Agent Skill 触发定义与五步标准工作流
 ├── .gitignore                                 # 忽略缓存、临时 DLC 文件与本地生成产物
+├── docs/
+│   ├── ip-anti-cn-guide.md                    # IP 反送中与 FlClash 电脑端图文指引（Windows / Chrome / Edge / Google 账号）
+│   └── images/ip-anti-cn/                     # 20 张脱敏并带红/绿框标注的操作截图
 ├── references/
 │   ├── requirements_and_implementation.md     # 需求总览（R1~R9）、实现方案与常见坑位对照
 │   ├── app_settings_guide.md                  # FlClash (Win/Android) 与 Shadowrocket (iOS) 客户端设置清单
@@ -106,11 +109,12 @@ python -B scripts/build_subscription.py \
   -o path/to/out_sr.conf
 
 # 2. 构建 FlClash / Mihomo (Win/Android) 单文件纯内联版（从 base.yaml 仅提取 proxies、proxy-groups 与可选 proxy-providers）
+#    自建多机/中转可传 --auto-direct-proxy-ips 自动将 proxies 中的纯 IP 节点置顶第 1 层直连防回环
 python -B scripts/build_subscription.py \
   --mode flclash \
   --dlc-source path/to/dlc.dat_plain.yml \
   --base path/to/base.yaml \
-  --direct-cidr <VPS_IP>/32 \
+  --auto-direct-proxy-ips \
   -o path/to/out_flclash.yaml
 
 # 3. 独立执行离线静态严格质检（构建末尾也会自动跑一遍）
@@ -123,10 +127,10 @@ python -B scripts/verify_runtime.py --config path/to/out_flclash.yaml --mihomo p
 ```
 
 > **常用可选参数**：
-> - `build_subscription.py`：`--dlc-source`（支持 `dlc.dat_plain.yml` 或本地 `domain-list-community/data/` 目录）、`--direct-cidr <IP/CIDR>`（可多次传入，构建前强校验 IPv4/IPv6 格式）、`--apple auto|a|b`、`--proxy-group "<组名>"`、`--user-conf <个人补充.conf>`（SR 仅用于少量个人内置 `PROXY`/`DIRECT`/`REJECT` 补充规则，**切勿传入机场原生 `.conf`**）、`--broad-auth0`、`--drop-geoip-cn`、`--name` / `--desc`。
+> - `build_subscription.py`：`--dlc-source`（支持 `dlc.dat_plain.yml` 或本地 `domain-list-community/data/` 目录）、`--direct-cidr <IP/CIDR>`（可多次传入，构建前强校验 IPv4/IPv6 格式）、`--auto-direct-proxy-ips`（仅 `--mode flclash`，自动提取 `--base` 中 `proxies:` 的非局域网纯 IPv4/IPv6 `server:` 地址置顶第 1 层防回环直连）、`--apple auto|a|b`、`--proxy-group "<组名>"`、`--user-conf <个人补充.conf>`（SR 仅用于少量个人内置 `PROXY`/`DIRECT`/`REJECT` 补充规则，**切勿传入机场原生 `.conf`**）、`--broad-auth0`、`--drop-geoip-cn`、`--name` / `--desc`。
 > - `verify_runtime.py`：`--env-dir <geoip目录>`、`--allow-active-proxy`（宿主机代理在线时启用）、`--expect-proxy` / `--expect-direct` / `--expect-reject`。
 
-导入客户端前，请务必对照 [references/app_settings_guide.md](references/app_settings_guide.md) 核对应用内开关（如 Windows 开 TUN 关「追加系统DNS」、Android 手动开启 `VPN → DNS 劫持` 并关闭系统私人 DNS、iOS 全局路由选「配置」并在删旧重导后开关飞行模式 5 秒清缓存）。
+导入客户端前，请务必对照 [references/app_settings_guide.md](references/app_settings_guide.md) 核对应用内开关（如 Windows 开 TUN 关「追加系统DNS」、Android 手动开启 `VPN → DNS 劫持` 并关闭系统私人 DNS、iOS 全局路由选「配置」并在删旧重导后开关飞行模式 5 秒清缓存）；如果你使用干净的海外/独享 IP 并希望防止被 Google 误标为中国大陆，推荐直接按图文版 [IP 反送中与 FlClash 电脑端设置指引](docs/ip-anti-cn-guide.md) 一步步完成 Windows、Chrome、Edge、Google 账号与 FlClash 的配套设置。
 
 ---
 

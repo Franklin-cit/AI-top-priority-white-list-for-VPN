@@ -41,6 +41,7 @@
 
 ### 5. 外围系统与浏览器配套设置
 - **Chrome / Edge（Windows / Android）**：安全设置中关闭 **“使用安全 DNS / 自定义 DoH”**（改为「使用当前服务提供商」或关闭），防止浏览器绕过 FlClash TUN 自建加密 DNS 查询。
+- **Windows 电脑端 IP 反送中完整图文指引**：如需防止独享/干净海外 IP 被 Google 误判为中国大陆，请直接按图文版 [IP 反送中与 FlClash 电脑端设置指引](../docs/ip-anti-cn-guide.md) 完成 Windows 定位/诊断、Chrome/Edge 隐私与预加载、Google 账号时间轴/搜索区域以及 FlClash 开关配置。
 - **Android 系统网络设置**：「设置 → 网络和互联网 → 私人 DNS」设为 **关闭** 或 **自动**（不要填第三方国内 DoH）。
 - **日常运行模式**：保持 **Rule（规则）**；仅极少数强制校验全站单出口不许有任何分流的场景，临时在首页切至 **Global（全局）**。
 

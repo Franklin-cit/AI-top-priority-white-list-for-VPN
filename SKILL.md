@@ -77,8 +77,9 @@ description: >
 ### 1. 构建命令
 
 ```bash
-# 首次拉取并 SHA-256 校验官方 dlc.dat_plain.yml 后，生成 FlClash 纯内联 .yaml（自建 VPS 可追加 --direct-cidr <VPS_IP>/32 防回环）
-python -B scripts/build_subscription.py --mode flclash --dlc-source path/to/dlc.dat_plain.yml --fetch-dlc --base path/to/base.yaml --direct-cidr <VPS_IP>/32 -o path/to/out_flclash.yaml
+# 首次拉取并 SHA-256 校验官方 dlc.dat_plain.yml 后，生成 FlClash 纯内联 .yaml
+# 自建 VPS 可传 --auto-direct-proxy-ips 自动提取 --base 中的节点纯 IP（或显式多次传 --direct-cidr <VPS_IP>/32）置顶第 1 层防回环
+python -B scripts/build_subscription.py --mode flclash --dlc-source path/to/dlc.dat_plain.yml --fetch-dlc --base path/to/base.yaml --auto-direct-proxy-ips -o path/to/out_flclash.yaml
 
 # 使用已缓存的 dlc.dat_plain.yml（或 domain-list-community/data 目录）生成 Shadowrocket .conf
 python -B scripts/build_subscription.py --mode sr --dlc-source path/to/dlc.dat_plain.yml --direct-cidr <VPS_IP>/32 -o path/to/out_sr.conf
@@ -104,6 +105,6 @@ python -B scripts/audit_subscription.py --mode sr --profile full --strict path/t
 
 ## 第五步：客户端应用内设置推荐
 
-每次交付配置后，务必向用户同步 [references/app_settings_guide.md](references/app_settings_guide.md) 中的核心设置要点：
+每次交付配置后，务必向用户同步 [references/app_settings_guide.md](references/app_settings_guide.md) 中的核心设置要点；如用户使用独享/干净海外 IP 担心被 Google 误标为国内（IP 送中），可一并提供图文版 [docs/ip-anti-cn-guide.md](docs/ip-anti-cn-guide.md)：
 - **FlClash**：Windows 开 **TUN**（管理员权限）、关 `追加系统DNS`、开 `绕过私有路由地址`；Android 务必手动开启 **`VPN -> DNS 劫持`**、关闭系统「私人 DNS」与 `VPN -> IPv6`；日志日常 `info`、排查临时 `debug`。
 - **Shadowrocket**：全局路由选 **`配置`**、切新配置后开关**飞行模式 5 秒**清缓存；节点 `i` 开启 **UDP 转发**、保持 **禁用 STUN**，IPv6 由配置 **`[General]`（App 路径：`配置 → 当前 .conf 右侧 i → 编辑配置 → 通用`）** 中的 `ipv6 = false` / `prefer-ipv6 = false` 控制；按日常场景推荐「按需连接」并删掉第三方加密 DNS 描述文件。
