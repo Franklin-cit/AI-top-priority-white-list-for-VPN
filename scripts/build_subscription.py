@@ -4,11 +4,12 @@
 Supports both platforms from a single DLC + Delta source of truth:
 - Shadowrocket (--mode sr): iOS .conf (Full profile, Apple Situation A: US-only
   Intelligence/News/TV+/SafeBrowsing OHTTP proxy + App Store/iCloud direct), Layer 1.5
-  Tencent ad UDP pre-reject + QQ/WeChat UDP whitelist + QUIC/PCDN block, lightweight
-  high-precision DLC + telemetry REJECT, DLC geolocation-!cn overseas backbone, cleaned
-  DLC cn + auto-subtracted Delta, hardened [General] DNS (#no-h3), pure LF.
+  Tencent ad UDP pre-reject + QQ/WeChat UDP whitelist + QUIC/PCDN block, domestic-only
+  DLC ads + Google -cn ads + 5-vendor pinpoint telemetry REJECT (overseas commercial ads
+  pass through PROXY), DLC geolocation-!cn overseas backbone, cleaned DLC cn + Delta,
+  hardened [General] DNS (#no-h3), pure LF.
 - FlClash / Mihomo (--mode flclash): Win/Android single-file inline .yaml preserving ONLY
-  proxies and proxy-groups from --base, stripping all remote HTTP rule-providers and
+  proxies, proxy-groups, and optional proxy-providers from --base, stripping all remote HTTP rule-providers and
   replacing private/cn-domain with native Mihomo `type: inline, behavior: domain`
   providers for DNS fake-ip-filter / nameserver-policy + zero external file dependencies.
 """
@@ -60,8 +61,9 @@ from rule_catalog import (  # noqa: E402
     CN_DOMESTIC_AI_DELTA_SUFFIXES,
     CN_DOMESTIC_DELTA_SUFFIXES,
     CN_DOMESTIC_DEV_EXTRA,
-    CORE_AD_SUFFIXES,
     DLC_CN_EXCLUDED_DOMAINS,
+    DOMESTIC_AD_SUFFIXES,
+    FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES,
     FLCLASH_DEFAULT_NAMESERVER,
     FLCLASH_DNS_AD_REJECT_EXACT,
     FLCLASH_DNS_AD_REJECT_SUFFIXES,
@@ -76,7 +78,6 @@ from rule_catalog import (  # noqa: E402
     FLCLASH_TENCENT_UDP_PROCESSES,
     GOOGLE_AI_AND_PARENT_SUFFIXES,
     GOOGLE_AI_KEYWORDS,
-    GOOGLE_CN_AD_VARIANTS,
     LAN_EXACT_DOMAINS,
     LAN_IPV4_CIDRS,
     LAN_IPV6_CIDRS,
@@ -88,6 +89,7 @@ from rule_catalog import (  # noqa: E402
     LAYER25_PROTECTION_SUFFIXES,
     META_ASNS,
     META_COPILOT_SUFFIXES,
+    META_PRE_L2_REJECT_DOMAINS,
     MICROSOFT_AI_SUFFIXES,
     MICROSOFT_COMMON_SUFFIXES,
     MS_61_DIRECT,
@@ -98,11 +100,11 @@ from rule_catalog import (  # noqa: E402
     OPENAI_EXACT_DOMAINS,
     OPENAI_IPV4_CIDRS,
     OPENAI_KEYWORDS,
+    OPENAI_PRE_L2_REJECT_DOMAINS,
     OPENAI_SUFFIXES,
     OTHER_AI_SUFFIXES,
     OVERSEAS_PROXY_DELTA_DOMAINS,
     PLATFORM_44_LOG_VERIFIED_DELTAS,
-    SCHEME_B_EXEMPT_DOMAINS,
     SCHEME_B_GOOGLE_REJECT_DOMAINS,
     SR_GENERAL_LINES,
     SR_PCDN_NOISE_EXACT,
@@ -115,24 +117,6 @@ from rule_catalog import (  # noqa: E402
 )
 
 IP_NO_RESOLVE_TYPES = {"IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP"}
-
-_DLC_AD_VENDOR_LISTS = (
-    "google",
-    "bytedance",
-    "tencent",
-    "xiaomi",
-    "apple",
-    "baidu",
-    "alibaba",
-    "meta",
-    "microsoft",
-    "netease",
-    "jd",
-    "iqiyi",
-    "kuaishou",
-    "bilibili",
-    "qihoo360",
-)
 
 
 def _normalize_cidr(value: str) -> tuple[str, str] | None:
@@ -274,20 +258,15 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
     ad_exempt = set(LAYER3_AD_EXEMPT_DOMAINS) | httpdns_vals
     pcdn_blocked = set(SR_PCDN_NOISE_EXACT) | set(SR_PCDN_NOISE_SUFFIXES)
 
-    # 1) Google Scheme B extensions from DLC/google@ads + @telemetry (exempt video-stats)
-    scheme_b_exempt = set(SCHEME_B_EXEMPT_DOMAINS)
-    google_parent_roots = set(GOOGLE_AI_AND_PARENT_SUFFIXES)
-    scheme_b_extra: list[tuple[str, str]] = []
-    seen_sb = set(SCHEME_B_GOOGLE_REJECT_DOMAINS)
-    for e in dlc.get("google"):
-        if "ads" not in e.attrs and "telemetry" not in e.attrs:
-            continue
-        if e.typ not in {"domain", "full"} or e.value in scheme_b_exempt or e.value in seen_sb:
-            continue
-        if domain_in_suffix_set(e.value, google_parent_roots):
-            typ, val = dlc.rule_type_and_value(e)
-            scheme_b_extra.append((typ, val))
-            seen_sb.add(e.value)
+    # 1) Pre-L2 pinpoint REJECT set (only curated 5-vendor telemetry + Safari guard; no DLC/google@ads pull)
+    pre_l2_and_l3_exact = (
+        set(OPENAI_PRE_L2_REJECT_DOMAINS)
+        | set(SCHEME_B_GOOGLE_REJECT_DOMAINS)
+        | set(META_PRE_L2_REJECT_DOMAINS)
+        | set(LAYER3_TELEMETRY_REJECT_DOMAINS)
+        | set(LAYER3_EXACT_REJECT_DOMAINS)
+    )
+    curated_l3_suffixes = set(DOMESTIC_AD_SUFFIXES) | set(FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES)
 
     # 2) Private LAN entries
     private_entries = dlc.get("private")
@@ -301,33 +280,34 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
         elif e.typ == "regexp":
             private_regex_entries.append(e)
 
-    # 3) AI lists (exclude @ads/@telemetry -> handled in L3; keep kimi.ai/moonshot.ai/minimax.io)
+    # 3) AI lists (exclude @ads/@telemetry -> non-5-vendor overseas route PROXY via L7; 5-vendor rejected explicitly)
     ai_openai = dlc.filter_entries(dlc.get("openai"), ban_attrs=("ads", "telemetry"))
     ai_anthropic = dlc.filter_entries(dlc.get("anthropic"), ban_attrs=("ads", "telemetry"))
     ai_deepmind = dlc.filter_entries(dlc.get("google-deepmind"), ban_attrs=("ads", "telemetry"))
     ai_category = dlc.filter_entries(dlc.get("category-ai-!cn"), ban_attrs=("ads", "telemetry"))
 
-    # 4) Lightweight high-precision Layer 3 ads from category-ads-all + major vendors @ads
-    raw_ad_entries: list[DlcEntry] = list(dlc.get("category-ads-all"))
-    for vname in _DLC_AD_VENDOR_LISTS:
-        raw_ad_entries.extend(dlc.filter_entries(dlc.get(vname), must_attrs=("ads",)))
+    # 4) Domestic-only DLC ads & telemetry extracted exclusively from DLC/cn (@ads | @telemetry)
+    # Overseas commercial ads (category-ads-all, google/meta/microsoft/apple @ads) pass through PROXY.
     dlc_ad_entries: list[DlcEntry] = []
     seen_ad_plain: set[str] = set()
-    for e in raw_ad_entries:
+    for e in dlc.get("cn"):
+        if "ads" not in e.attrs and "telemetry" not in e.attrs:
+            continue
         if e.plain in seen_ad_plain:
             continue
         seen_ad_plain.add(e.plain)
-        if e.typ in {"domain", "full"} and domain_in_suffix_set(e.value, ad_exempt):
-            continue
-        if e.typ in {"domain", "full"} and e.value in seen_sb:
-            continue
+        if e.typ in {"domain", "full"}:
+            if domain_in_suffix_set(e.value, ad_exempt):
+                continue
+            if e.value in pre_l2_and_l3_exact or domain_in_suffix_set(e.value, curated_l3_suffixes):
+                continue
         typ, val = dlc.rule_type_and_value(e)
         if is_ai_protected_reject_candidate(typ, val):
             continue
         dlc_ad_entries.append(e)
 
-    # 5) Microsoft split sets (github -> L4; bing -> L6.1; generic microsoft -> L8 DIRECT, kept out of L7)
-    github_entries = dlc.filter_entries(dlc.get("github"), ban_attrs=("ads", "telemetry"))
+    # 5) Microsoft & GitHub split sets (github -> L4 full proxy; bing -> L6.1; generic microsoft -> L8 DIRECT)
+    github_entries = dlc.get("github")
     github_vals = {e.value for e in github_entries if e.typ in {"domain", "full"}}
     bing_entries = dlc.get("bing")
     bing_cn_entries = dlc.filter_entries(bing_entries, must_attrs=("cn",), ban_attrs=("ads", "telemetry"))
@@ -347,7 +327,7 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
         ms_direct_entries.append(e)
     ms_direct_roots = {e.value for e in ms_direct_entries if e.typ in {"domain", "full"}}
 
-    # 6) Apple sets
+    # 6) Apple sets (pass through non-blocked Apple domains consistently without stripping @ads/@telemetry)
     apple_intel = dlc.get("apple-intelligence")
     apple_tvplus = dlc.get("apple-tvplus")
     apple_us_reserved = (
@@ -355,8 +335,8 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
         | {e.value for e in apple_intel}
         | {e.value for e in apple_tvplus}
     )
-    apple_all_clean = dlc.filter_entries(dlc.get("apple"), ban_attrs=("ads", "telemetry"))
-    icloud_all_clean = dlc.filter_entries(dlc.get("icloud"), ban_attrs=("ads", "telemetry"))
+    apple_all_clean = dlc.get("apple")
+    icloud_all_clean = dlc.get("icloud")
 
     apple_direct_entries: list[DlcEntry] = []
     for e in (*apple_all_clean, *icloud_all_clean):
@@ -371,21 +351,19 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
         ban_attrs=("cn", "ads", "telemetry"),
     )
 
-    # 8) Overseas backbone (geolocation-!cn minus @cn, @ads, @telemetry, microsoft_direct, and apple_direct if A)
+    # 8) Overseas backbone (geolocation-!cn minus @cn, explicit blocked telemetry/domestic ads, ms_direct, apple_direct)
+    # Intentionally keeps overseas commercial ads (@ads/@telemetry) so they route cleanly via L7 PROXY.
     overseas_entries: list[DlcEntry] = []
     gnotcn_domain_roots: set[str] = set()
-    ad_reject_roots = (
-        set(CORE_AD_SUFFIXES)
-        | set(GOOGLE_CN_AD_VARIANTS)
-        | set(LAYER3_TELEMETRY_REJECT_DOMAINS)
-    )
-    for e in dlc.filter_entries(dlc.get("geolocation-!cn"), ban_attrs=("cn", "ads", "telemetry")):
+    ad_reject_roots = curated_l3_suffixes | {e.value for e in dlc_ad_entries if e.typ == "domain"}
+    ad_reject_exact = pre_l2_and_l3_exact | {e.value for e in dlc_ad_entries if e.typ == "full"}
+    for e in dlc.filter_entries(dlc.get("geolocation-!cn"), ban_attrs=("cn",)):
         if e.typ == "keyword" and e.value in LAYER7_REMOVED_KEYWORDS:
             continue
         if e.typ in {"domain", "full"}:
             if domain_in_suffix_set(e.value, ms_direct_roots):
                 continue
-            if domain_in_suffix_set(e.value, ad_reject_roots):
+            if e.value in ad_reject_exact or domain_in_suffix_set(e.value, ad_reject_roots):
                 continue
             if apple_mode == "a" and (
                 domain_in_suffix_set(e.value, apple_direct_roots)
@@ -404,15 +382,8 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
     ]
 
     # 9) Domestic backbone (DLC/cn clean + category-ai-cn + auto-subtracted Delta)
-    cn_ad_suffix_blocked = (
-        pcdn_blocked
-        | ad_reject_roots
-        | {e.value for e in dlc_ad_entries if e.typ == "domain"}
-    )
-    cn_ad_exact_blocked = (
-        set(LAYER3_EXACT_REJECT_DOMAINS)
-        | {e.value for e in dlc_ad_entries if e.typ == "full"}
-    )
+    cn_ad_suffix_blocked = pcdn_blocked | ad_reject_roots
+    cn_ad_exact_blocked = ad_reject_exact
     cn_clean_entries: list[DlcEntry] = []
     cn_domain_roots: set[str] = set()
     cn_full_vals: set[str] = set()
@@ -470,7 +441,6 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
         cn_inline_payload.append(f"+.{val}" if typ == "DOMAIN-SUFFIX" else val)
 
     return {
-        "scheme_b_extra": scheme_b_extra,
         "private_entries": private_entries,
         "private_domain_payload": private_domain_payload,
         "private_regex_entries": private_regex_entries,
@@ -561,12 +531,12 @@ def _emit_all_layers(
         emitter.add_raw("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
         emitter.add_raw("AND,((NETWORK,UDP),(OR,((SRC-PORT,8567),(DST-PORT,8567)))),REJECT")
 
-    # --- Layer 2: AI Platforms & Group-1 Companions (with Scheme B Google REJECT) ---
+    # --- Layer 2: AI Platforms & Group-1 Companions (with 5-vendor pinpoint telemetry REJECT) ---
     emitter.blank()
-    emitter.comment("===== 2. 主流 AI 全平台与必要鉴权/特性开关置顶代理（第 2 层保护，免疫第 3 层误杀） =====")
-    emitter.comment("--- 2.1 OpenAI (DLC/openai + ① 必要组件，剔除遥测与问卷域) ---")
-    # Pinpoint telemetry exceptions that match Layer 2.1 keywords (e.g. 'openai' in openai.qualtrics.com)
-    emitter.add("DOMAIN", "openai.qualtrics.com", "REJECT", "L2.1-TelemetryPin")
+    emitter.comment("===== 2. 主流 AI 全平台与必要鉴权/特性开关置顶代理（第 2 层保护，含五巨头精准遥测前置拦截） =====")
+    emitter.comment("--- 2.1 OpenAI (DLC/openai + ① 必要组件，前置拦截 bzr 与问卷域) ---")
+    for dom in OPENAI_PRE_L2_REJECT_DOMAINS:
+        emitter.add("DOMAIN", dom, "REJECT", "L2.1-TelemetryPin")
     for suf in OPENAI_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.1")
     for kw in OPENAI_KEYWORDS:
@@ -586,7 +556,7 @@ def _emit_all_layers(
     for asn in OPENAI_ASNS:
         emitter.add("IP-ASN", asn, proxy_target, "L2.1", no_resolve=True)
 
-    emitter.comment("--- 2.2 Anthropic (DLC/anthropic，剔除遥测域) ---")
+    emitter.comment("--- 2.2 Anthropic (DLC/anthropic，遥测域交由第 3 层拦截) ---")
     for suf in ANTHROPIC_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.2")
     for kw in ANTHROPIC_KEYWORDS:
@@ -597,11 +567,9 @@ def _emit_all_layers(
         typ, val = dlc.rule_type_and_value(e, csv_safe_regex=(platform == "sr"))
         emitter.add(typ, val, proxy_target, "L2.2")
 
-    emitter.comment("--- 2.3 Google AI 及 Google 母域（方案 B：顶部精确拦截谷歌自家广告，豁免 video-stats） ---")
+    emitter.comment("--- 2.3 Google AI 及 Google 母域（前置拦截 Google 精准遥测 + Safari 安全浏览技术防护，放行全部 Google 商业广告） ---")
     for g_rej in SCHEME_B_GOOGLE_REJECT_DOMAINS:
-        emitter.add("DOMAIN-SUFFIX", g_rej, "REJECT", "L2.3-SchemeB")
-    for typ, val in bundles["scheme_b_extra"]:
-        emitter.add(typ, val, "REJECT", "L2.3-SchemeB-DLC")
+        emitter.add("DOMAIN", g_rej, "REJECT", "L2.3-TelemetryPin")
     for suf in GOOGLE_AI_AND_PARENT_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.3")
     for kw in GOOGLE_AI_KEYWORDS:
@@ -610,7 +578,9 @@ def _emit_all_layers(
         typ, val = dlc.rule_type_and_value(e, csv_safe_regex=(platform == "sr"))
         emitter.add(typ, val, proxy_target, "L2.3")
 
-    emitter.comment("--- 2.4 Meta AI / Copilot / xAI / DLC category-ai-!cn (含 kimi.ai/moonshot.ai/minimax.io) ---")
+    emitter.comment("--- 2.4 Meta AI / Copilot / xAI / DLC category-ai-!cn (前置拦截 Meta 精准遥测，放行其余商业域) ---")
+    for dom in META_PRE_L2_REJECT_DOMAINS:
+        emitter.add("DOMAIN", dom, "REJECT", "L2.4-TelemetryPin")
     for suf in META_COPILOT_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.4")
     for asn in META_ASNS:
@@ -627,21 +597,24 @@ def _emit_all_layers(
     for suf in LAYER25_PROTECTION_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.5")
 
-    # --- Layer 3: Lightweight High-Precision Adblock + Group 3 Telemetry + PCDN ---
+    # --- Layer 3: Domestic Ads/Telemetry + 5-Vendor Pinpoint Telemetry + PCDN ---
     emitter.blank()
-    emitter.comment("===== 3. 轻量高精准广告与客户端遥测拦截（DLC category-ads-all + 大厂 @ads + ③ 遥测 + 核心联盟，已排除 httpdns-cn） =====")
+    emitter.comment("===== 3. 国内商业广告/国产遥测 + 五巨头精准遥测拦截（海外商业广告全部放行，已排除 httpdns-cn） =====")
     for dom in LAYER3_TELEMETRY_REJECT_DOMAINS:
-        if emitter.add("DOMAIN", dom, "REJECT", "L3-Telemetry"):
+        if emitter.add("DOMAIN", dom, "REJECT", "L3-Telemetry5V"):
             counts["ad"] += 1
-    for suf in CORE_AD_SUFFIXES:
-        if emitter.add("DOMAIN-SUFFIX", suf, "REJECT", "L3-Core"):
+    for suf in FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES:
+        if emitter.add("DOMAIN-SUFFIX", suf, "REJECT", "L3-Telemetry5V"):
+            counts["ad"] += 1
+    for suf in DOMESTIC_AD_SUFFIXES:
+        if emitter.add("DOMAIN-SUFFIX", suf, "REJECT", "L3-DomesticAd"):
             counts["ad"] += 1
     for dom in LAYER3_EXACT_REJECT_DOMAINS:
         if emitter.add("DOMAIN", dom, "REJECT", "L3-Exact"):
             counts["ad"] += 1
     for e in bundles["dlc_ad_entries"]:
         typ, val = dlc.rule_type_and_value(e, csv_safe_regex=(platform == "sr"))
-        if emitter.add(typ, val, "REJECT", "L3-DLC"):
+        if emitter.add(typ, val, "REJECT", "L3-DLC-CN-Ad"):
             counts["ad"] += 1
 
     emitter.comment("--- 3.1 P2P/STUN 刷屏降噪（精准屏蔽 B 站与多云 PCDN/STUN/Tracker，不误伤弹幕与 HTTPDNS） ---")
@@ -882,7 +855,7 @@ def build_shadowrocket(
         custom_user_rules=custom_rules,
     )
 
-    header_desc = desc or f"DLC主干 + 轻量高精准去广告 + 遥测拦截 + Apple情况{apple_mode.upper()}"
+    header_desc = desc or f"DLC主干 + 国内去广告 + 五巨头精准遥测 + QUIC/PCDN防护 + Apple情况{apple_mode.upper()}"
     header = [
         f"#!name={name}",
         f"#!desc={header_desc}",

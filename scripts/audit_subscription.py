@@ -27,13 +27,14 @@ from rule_catalog import (  # noqa: E402
     APPLE_SR_US_ONLY_SUFFIXES,
     BUILTIN_MIHOMO_ACTIONS,
     CHECKER_DOMAINS,
-    CORE_AD_SUFFIXES,
+    DOMESTIC_AD_SUFFIXES,
     EXPECTED_AMAZON_CN_DIRECT,
     EXPECTED_CN_DOMESTIC_AI_AUDIT,
     EXPECTED_CRYPTO_PROXY_AUDIT,
     EXPECTED_RELOCATED_PROXY_AUDIT,
     EXPECTED_SR_DOMESTIC_NON_CN,
     EXPECTED_TELEMETRY_REJECT_AUDIT,
+    FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES,
     FLCLASH_DNS_AD_REJECT_EXACT,
     FLCLASH_DNS_AD_REJECT_SUFFIXES,
     FLCLASH_NCSI_DIRECT_SUFFIXES,
@@ -44,6 +45,9 @@ from rule_catalog import (  # noqa: E402
     LAYER3_EXACT_REJECT_DOMAINS,
     LAYER7_REMOVED_KEYWORD_REASONS,
     LAYER7_REMOVED_KEYWORDS,
+    META_PRE_L2_REJECT_DOMAINS,
+    OPENAI_PRE_L2_REJECT_DOMAINS,
+    OVERSEAS_ADS_NON_REJECT_AUDIT,
     PROVIDER_EXPECTED_BEHAVIOR,
     REQUIRED_AI_PROXY_DOMAINS,
     SCHEME_B_EXEMPT_DOMAINS,
@@ -641,15 +645,16 @@ def _check_common_rules(
                 first_reject_idx = pos
         elif _is_reject_action(action) and typ != "AND":
             is_pre_l3_pin = (
-                val_low in SCHEME_B_GOOGLE_REJECT_DOMAINS
+                val_low in OPENAI_PRE_L2_REJECT_DOMAINS
+                or val_low in SCHEME_B_GOOGLE_REJECT_DOMAINS
+                or val_low in META_PRE_L2_REJECT_DOMAINS
                 or val_low in FLCLASH_NCSI_IPV6_REJECT
-                or val_low == "openai.qualtrics.com"
                 or domain_in_suffix_set(val_low, GOOGLE_AI_AND_PARENT_SUFFIXES)
             )
             if not is_pre_l3_pin:
                 non_scheme_b_rejects += 1
                 if first_reject_idx is None:
-                    # Track Layer 3 adblock boundary; Scheme B / pinpoint guards sit cleanly inside L1.7/L2
+                    # Track Layer 3 boundary; pre-L2 pinpoint telemetry & NCSI guards sit inside L2
                     first_reject_idx = pos
 
         if typ == "DOMAIN-SET" and PROVIDER_EXPECTED_BEHAVIOR.get(rs_name) == "classical":
@@ -698,30 +703,45 @@ def _check_common_rules(
                 f"AI domain '{ai_dom}' appears AFTER Layer 3 adblock REJECT rule (risk of false block)"
             )
 
-    # Scheme B audit: verify pinpoint Google ad domains resolve to REJECT (not swallowed by google.com/googleapis.com)
+    # Pre-parent pinpoint telemetry audit: verify OpenAI, Google, and Meta REJECT pins aren't swallowed by parent PROXY
+    has_openai_parent = any(
+        (typ == "DOMAIN-SUFFIX" and val_low == "openai.com") or (typ == "DOMAIN-KEYWORD" and val_low == "openai")
+        for _, _, typ, val_low, _ in parsed_entries
+    )
     has_google_parent = any(
         typ == "DOMAIN-SUFFIX" and val_low in {"google.com", "googleapis.com"}
         for _, _, typ, val_low, _ in parsed_entries
     )
-    for g_rej in SCHEME_B_GOOGLE_REJECT_DOMAINS:
+    has_meta_parent = any(
+        typ == "DOMAIN-SUFFIX" and val_low == "facebook.com"
+        for _, _, typ, val_low, _ in parsed_entries
+    )
+    pre_l2_checks = [
+        (d, has_openai_parent, "OpenAI pre-L2 pinpoint telemetry") for d in OPENAI_PRE_L2_REJECT_DOMAINS
+    ] + [
+        (d, has_google_parent, "Google pre-L2 pinpoint telemetry/SafeBrowsing") for d in SCHEME_B_GOOGLE_REJECT_DOMAINS
+    ] + [
+        (d, has_meta_parent, "Meta pre-L2 pinpoint telemetry") for d in META_PRE_L2_REJECT_DOMAINS
+    ]
+    for pin_dom, has_parent, label in pre_l2_checks:
         hit = _first_inline_match(
-            g_rej,
+            pin_dom,
             parsed_entries,
             stop_at_ads_ruleset=True,
             inline_provider_matchers=inline_provider_matchers,
         )
         if hit is None:
-            if has_google_parent:
+            if has_parent:
                 report.gate(
-                    f"Scheme B pinpoint rule missing for '{g_rej}' while Google parent domain is in proxy layer",
+                    f"{label} rule missing for '{pin_dom}' while parent domain is in proxy layer",
                     strict,
                 )
         else:
             _, hit_ln, hit_act, hit_desc = hit
             if not _is_reject_action(hit_act):
                 report.error(
-                    f"Scheme B violation: '{g_rej}' first matches line {hit_ln} '{hit_desc},{hit_act}' "
-                    f"instead of REJECT (place '{g_rej},REJECT' above '{hit_desc}')"
+                    f"Pre-parent shadowing: '{pin_dom}' first matches line {hit_ln} '{hit_desc},{hit_act}' "
+                    f"instead of REJECT (place '{pin_dom},REJECT' above '{hit_desc}')"
                 )
 
     for ex_dom in SCHEME_B_EXEMPT_DOMAINS:
@@ -741,7 +761,7 @@ def _check_common_rules(
                 strict,
             )
 
-    # Reject shadowing, Google -cn variants, CORE_AD_SUFFIXES, Group-3 telemetry, exemptions, Amazon .cn, and AI checks
+    # Reject shadowing, Google -cn variants, domestic ads, 5-vendor telemetry, and non-blocking overseas regression
     _check_reject_shadowing(parsed_entries, report)
     use_ads_stop = mode == "flclash"
     for cn_ad in GOOGLE_CN_AD_VARIANTS:
@@ -759,7 +779,7 @@ def _check_common_rules(
 
     missing_core_ads: list[str] = []
     misrouted_core_ads: list[str] = []
-    for ad_suf in CORE_AD_SUFFIXES:
+    for ad_suf in (*DOMESTIC_AD_SUFFIXES, *FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES):
         hit = _first_inline_match(
             ad_suf,
             parsed_entries,
@@ -773,12 +793,12 @@ def _check_common_rules(
     if misrouted_core_ads:
         preview = ", ".join(misrouted_core_ads[:10])
         suffix = f" (+{len(misrouted_core_ads) - 10} more)" if len(misrouted_core_ads) > 10 else ""
-        report.gate(f"Layer 3 CORE_AD_SUFFIXES shadowed before REJECT: {preview}{suffix}", strict)
+        report.gate(f"Layer 3 domestic ads / 5-vendor telemetry shadowed before REJECT: {preview}{suffix}", strict)
     if missing_core_ads:
         preview = ", ".join(missing_core_ads[:10])
         suffix = f" (+{len(missing_core_ads) - 10} more)" if len(missing_core_ads) > 10 else ""
         report.gate(
-            f"Layer 3 CORE_AD_SUFFIXES missing {len(missing_core_ads)} rule(s): {preview}{suffix}",
+            f"Layer 3 domestic ads / 5-vendor telemetry missing {len(missing_core_ads)} rule(s): {preview}{suffix}",
             strict,
         )
 
@@ -791,12 +811,29 @@ def _check_common_rules(
         )
         if hit is None:
             report.gate(
-                f"Group-3 telemetry/tracker domain '{tel_dom}' missing Layer 3 REJECT rule",
+                f"5-vendor/domestic telemetry domain '{tel_dom}' missing REJECT rule",
                 strict,
             )
         elif not _is_reject_action(hit[2]):
             report.error(
-                f"Line {hit[1]}: Group-3 telemetry domain '{tel_dom}' routes to '{hit[2]}' via '{hit[3]}', expected REJECT"
+                f"Line {hit[1]}: telemetry domain '{tel_dom}' routes to '{hit[2]}' via '{hit[3]}', expected REJECT"
+            )
+
+    for overseas_ad in OVERSEAS_ADS_NON_REJECT_AUDIT:
+        hit = _first_inline_match(
+            overseas_ad,
+            parsed_entries,
+            stop_at_ads_ruleset=use_ads_stop,
+            inline_provider_matchers=inline_provider_matchers,
+        )
+        if hit is not None and _is_reject_action(hit[2]):
+            report.error(
+                f"Line {hit[1]}: overseas commercial ad / non-5-vendor domain '{overseas_ad}' is REJECTed by '{hit[3]}' (must NOT be blocked)"
+            )
+        elif hit is not None and not _is_proxy_action(hit[2]):
+            report.gate(
+                f"Line {hit[1]}: overseas commercial ad / non-5-vendor domain '{overseas_ad}' routes to '{hit[2]}' via '{hit[3]}', expected PROXY",
+                strict,
             )
 
     for keep_dom in (*LAYER3_AD_EXEMPT_DOMAINS, "httpdns.bilivideo.com", "dns.weixin.qq.com.cn"):
@@ -1199,9 +1236,10 @@ def audit_shadowrocket(
         apple_mode=apple_mode,
     )
 
-    if stats["non_scheme_b_rejects"] < len(CORE_AD_SUFFIXES):
+    min_l3_rejects = len(DOMESTIC_AD_SUFFIXES) + len(FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES)
+    if stats["non_scheme_b_rejects"] < min_l3_rejects:
         report.gate(
-            f"Layer 3 adblock REJECT count too low ({stats['non_scheme_b_rejects']} < {len(CORE_AD_SUFFIXES)})",
+            f"Layer 3 domestic/telemetry REJECT count too low ({stats['non_scheme_b_rejects']} < {min_l3_rejects})",
             eff_strict,
         )
     if profile == "lite" and len(indexed_rules) > 10000:

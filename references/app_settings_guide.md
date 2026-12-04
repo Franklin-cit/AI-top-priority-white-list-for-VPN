@@ -19,7 +19,7 @@
 
 ### 2. 保持默认即可的选项
 - **栈模式**（`工具 → 进阶配置 → 网络 → 选项`）：默认 **`mixed`**（混合）即可；遇高并发卡顿再尝试 `system` / `gvisor`。
-- **自动关闭连接 / 查找进程**（`工具 → 常规`）：保持开启，切节点自动断旧连接，并方便查看各进程命中规则。
+- **查找进程 / 自动关闭连接**（`工具 → 常规`）：**「始终查找进程」**保持开启，方便查看各进程命中规则；**「自动关闭连接」**默认保持关闭即可，若习惯频繁切换不同地区节点可按需开启。
 - **Windows 系统代理**（首页「网络接管」或 `工具 → 进阶配置 → 网络 → 系统`）：开启 TUN 后可开可关，建议保留开启以兼容仅读取代理环境变量的脚本；若 Windows 上微软商店等 UWP 应用打不开，点击同页下的 **UWP 回环解锁**。
 - **Android 内存优化（按需）**：若在手机上加载超大规则集出现内存吃紧，可在 `工具 → 常规 → 内核 → 添加覆写项` 添加开启 **Geo 低内存模式**。
 
@@ -30,7 +30,7 @@
 | **`工具 → 常规 → 追加系统DNS`**（保持 **关闭**） | 开启后会把宽带/运营商自带的国内 DNS 追加进内核解析链，**直接导致 DNS 泄露**。 |
 | **`工具 → 进阶配置 → 网络 → VPN → IPv6`**（Android，保持 **关闭**） | 与配置中的 `ipv6: false` 对齐；强行打开会让 VPN 接收 IPv6 流量而无节点出口，导致卡死或泄露。 |
 | **`工具 → 进阶配置 → DNS → 添加覆写项`**（保持 **空白**） | 增强版 YAML 已配好防泄露 `nameserver` 与 `nameserver-policy`，添加覆写项会直接覆盖配置内的策略。 |
-| **`工具 → 进阶配置 → 网络 → 虚拟网卡 → 添加覆写项 → DNS 劫持`**（桌面端保持 **空白**） | 桌面端不添加覆写项时默认即劫持 **`any:53`**。手动添加但留空列表反而会取消劫持。 |
+| **`工具 → 进阶配置 → 网络 → 虚拟网卡 → 添加覆写项 → DNS 劫持`**（桌面端默认 **无需添加**） | 桌面端未添加覆写项时默认即劫持 **`any:53`**；若已手动添加覆写项，务必在其中保留 **`any:53`**，**严禁留空列表**（留空反而会取消劫持）。 |
 | **`工具 → 常规 → 内核 → 添加覆写项 → IPv6`**（不要添加/开启） | 避免覆盖配置中的 `ipv6: false`。 |
 | **外部控制 / 局域网代理 / 认证**（`工具 → 常规`） | 无需把代理共享给同局域网其他设备时保持关闭，减小端口暴露面。 |
 
@@ -41,7 +41,7 @@
 
 ### 5. 外围系统与浏览器配套设置
 - **Chrome / Edge（Windows / Android）**：安全设置中关闭 **“使用安全 DNS / 自定义 DoH”**（改为「使用当前服务提供商」或关闭），防止浏览器绕过 FlClash TUN 自建加密 DNS 查询。
-- **Windows 电脑端 IP 反送中完整图文指引**：如需防止独享/干净海外 IP 被 Google 误判为中国大陆，请直接按图文版 [IP 反送中与 FlClash 电脑端设置指引](../docs/ip-anti-cn-guide.md) 完成 Windows 定位/诊断、Chrome/Edge 隐私与预加载、Google 账号时间轴/搜索区域以及 FlClash 开关配置。
+- **全端 IP 反送中完整图文指引（Windows / Android / iPhone）**：如需防止独享/干净海外 IP 被 Google 误判为中国大陆，请直接按 **[IP 反送中与全端客户端设置指引](../docs/ip-anti-cn-guide.md)** 完成 Windows 定位/诊断、Chrome/Edge 隐私与预加载、Google 账号时间轴/搜索区域、FlClash 双端以及 Android/iPhone 定位与防 DNS 泄露设置。
 - **Android 系统网络设置**：「设置 → 网络和互联网 → 私人 DNS」设为 **关闭** 或 **自动**（不要填第三方国内 DoH）。
 - **日常运行模式**：保持 **Rule（规则）**；仅极少数强制校验全站单出口不许有任何分流的场景，临时在首页切至 **Global（全局）**。
 
@@ -99,9 +99,9 @@
 ## 四、 上手后自测与日志排障标准流程
 
 1. **小火箭内置规则快速体检**：「配置」→ 点击 `.conf` 右侧 `i` → **「测试规则」**：
-   - `chatgpt.com` / `claude.ai` / `gemini.google.com` / `grok.com` / `kimi.ai` / `moonshot.ai` / `zoom.us` / `ieee.org` / `events.statsigapi.net` → 应返回 **`PROXY`**
-   - `doubleclick.net` / `adservice.google.com` / `t7z.cupid.iqiyi.com` / `adjust.io` / `browser-intake-datadoghq.com` / `o33249.ingest.sentry.io` / `csjplatform.com` → 应返回 **`REJECT`**
-   - `apps.apple.com` / `icloud.com`（情况 A）与 `qishui.com` / `xiaohongshu.com` / `windowsupdate.com` / `cn.bing.com` / `deepseek.com` → 应返回 **`DIRECT`**
+   - `chatgpt.com` / `claude.ai` / `gemini.google.com` / `grok.com` / `kimi.ai` / `moonshot.ai` / `zoom.us` / `ieee.org` / `events.statsigapi.net` / `doubleclick.net` / `adservice.google.com` / `adjust.io`（含海外商业广告放行验证） → 应返回 **`PROXY`**
+   - `bzr.openai.com` / `ep2.facebook.com` / `firebaselogging-pa.googleapis.com` / `analytics.tiktok.com` / `t7z.cupid.iqiyi.com` / `browser-intake-datadoghq.com` / `o33249.ingest.sentry.io` / `csjplatform.com` → 应返回 **`REJECT`**
+   - `apps.apple.com` / `icloud.com`（情况 A）与 `qishui.com` / `xiaohongshu.com` / `windowsupdate.com` / `cn.bing.com` / `deepseek.com` / `123clouddrive.net` → 应返回 **`DIRECT`**
 2. **检测站全面体检（`https://check.1ms.dog/zh-cn/`）**：
    - 合格状态：**DNS 无国内运营商泄露**（显示 `US` / 节点所在地）、**WebRTC Cloudflare 节点显示代理地**、**AI 检测全绿**、国内常规测试项（爱奇艺 / DNSPod 等）直连本地宽带低延迟。
    - 分享复查时使用页面 **「分享 → 复制链接」** 获取完整哈希短链或详情文本，卡片图片二维码仅含首页入口地址，不包含子项明细。

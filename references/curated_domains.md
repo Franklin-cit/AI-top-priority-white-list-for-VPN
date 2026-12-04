@@ -31,7 +31,7 @@
 - `sniffer`：`enable: true`、`force-dns-mapping: true`、`parse-pure-ip: true`，`HTTP` 仅限 `["80", "8080"]`，`QUIC`/`TLS` 监听 `["443", "8443"]`，`skip-domain` 含 `+.mijia.cloud`、`+.push.apple.com`、`+.mcdn.bilivideo.cn`、`data.bilibili.com`、`www.workbuddy.cn`、`long.weixin.qq.com` 等 15 条；
 - `proxies`：为 `type: vless` 节点统一升级/补齐 `packet-encoding: xudp`；
 - `proxy-groups`：自动将 `http://` 测速链接升级为 `https://`，`url-test`/`fallback`/`load-balance` 组补全 `lazy: true` 与 `interval >= 300s`，并自动扁平化仅含单一节点的冗余测速子组及不可达孤儿组；
-- `rule-providers`：仅保留本地 **`private`** 与 **`cn-domain`**（均为 `type: inline, behavior: domain`；含 `DLC/cn` + `DLC/category-ai-cn` + 自动差集 Delta `113` 域，自动剥离 `DLC_CN_EXCLUDED_DOMAINS` 6 域及第 3 层广告/PCDN 域以免污染 `fake-ip-filter`，正则表达式不在 `payload:` 中而是写到 `rules:`）。
+- `rule-providers`：仅保留本地 **`private`** 与 **`cn-domain`**（均为 `type: inline, behavior: domain`；含 `DLC/cn` + `DLC/category-ai-cn` + 自动差集 Delta `115` 域，含 `123clouddrive.net`/`qnqcdn.net`，自动剥离 `DLC_CN_EXCLUDED_DOMAINS` 6 域及第 3 层国内广告/PCDN 域以免污染 `fake-ip-filter`，正则表达式不在 `payload:` 中而是写到 `rules:`）。
 
 ### 2. Shadowrocket (`[General]` 段)
 - `ipv6 = false`、`prefer-ipv6 = false`、`bypass-system = true`、`hijack-dns = *:53`、`block-quic = all-proxy`、`dns-direct-fallback-proxy = false`；
@@ -55,38 +55,42 @@
 
 ---
 
-## 第 2 层：AI 全平台与组 ① 必要组件（`PROXY`，置顶于第 3 层之上）
+## 第 2 层：AI 全平台与组 ① 必要组件（`PROXY`，含五巨头遥测顶部精确置顶 `REJECT`）
 
-> **三大隔离原则**：只将 **组 ① 必要功能组件** 放入第 2 层；Google/OpenAI 明确遥测与广告采用顶部精确拦截（**组 ②**）`REJECT`；客户端报错与问卷遥测（**组 ③**）全数落入第 3 层 `REJECT`。
+> **隔离原则**：**海外商业广告全部放行（`PROXY`）**；第 2 层只保护 AI 平台主域与 **组 ① 必要功能组件**，并在 OpenAI、Google、Meta 父域代理前精确置顶五巨头直属多级/子域遥测（防母域吞没 `REJECT`）；TikTok / Anthropic / OpenAI 其余遥测落入第 3 层 `REJECT`。
 
 - **2.1 OpenAI（含 `DLC/openai` `@-ads,@-telemetry` + 组 ① 组件）**：
-  - 顶部精确拦截：`DOMAIN,openai.qualtrics.com,REJECT`（防被 `DOMAIN-KEYWORD,openai` 放行）
+  - 顶部精确拦截：`OPENAI_PRE_L2_REJECT_DOMAINS`（`bzr.openai.com`、`openai.qualtrics.com`，防被 `openai.com` / `DOMAIN-KEYWORD,openai` 放行）
   - 核心：`openai.com`、`chatgpt.com`、`ai.com`、`chat.com`、`oaistatic.com`、`oaiusercontent.com`、`sora.com`、`livekit.cloud`、`arkoselabs.com`、`openaiapi-site.azureedge.net`、`openaicom.imgix.net`、`DOMAIN-KEYWORD,openai` + 5 条精确域名 + `DLC/openai`
   - 组 ① 配套：`algolia.net`、`api.statsig.com`、`events.statsigapi.net`、`featuregates.org`、`identrust.com`、`intercom.io`、`intercomcdn.com`、`launchdarkly.com`、`observeit.net`、`stripe.com`（`auth0.openai.com` 已由 `openai.com` 覆盖；仅传 `--broad-auth0` 才加宽 `auth0.com`）
   - OpenAI IP/ASN（`,no-resolve`）：`24.199.123.28/32`、`64.23.132.171/32`、`IP-ASN,20473`
 - **2.2 Anthropic（含 `DLC/anthropic` `@-ads,@-telemetry`）**：
-  - `anthropic.com`、`claude.ai`、`claude.com`、`clau.de`、`claudeusercontent.com`、`DOMAIN-KEYWORD` (`claude`/`anthropic`)、`DOMAIN,cdn.usefathom.com`
-- **2.3 Google AI & 母域（方案 B 顶部精确拦截 + `DLC/google-deepmind` `@-ads,@-telemetry`）**：
-  - **方案 B 顶部精确置顶 `REJECT`（11 条固定锚点 + `DLC/google@ads/@telemetry` 内 Google 母域条目，故意豁免 `video-stats.video.google.com`）**：
-    `adservice.google.com`, `analytics.google.com`, `crashlyticsreports-pa.googleapis.com`, `clientmetrics-pa.googleapis.com`, `imasdk.googleapis.com`, `mail-ads.google.com`, `ogads-pa.googleapis.com`, `pagead.l.google.com`, `partnerad.l.google.com`, `proxy-safebrowsing.googleapis.com`, `www-google-analytics.l.google.com`（及 DLC `adtrafficquality.google`、`mobileads.google.com`、`firebaselogging*.googleapis.com` 等）
-  - 其余 AI 与 Google 母域（`GOOGLE_AI_AND_PARENT_SUFFIXES` 42 条后缀 + 3 条关键词 + `DLC/google-deepmind` 49 条）全部 `PROXY`。
+  - `anthropic.com`、`claude.ai`、`claude.com`、`clau.de`、`claudeusercontent.com`、`DOMAIN-KEYWORD` (`claude`/`anthropic`)（`cdn.usefathom.com` 已移入第 3 层 Anthropic 遥测 `REJECT`）
+- **2.3 Google AI & 母域（顶部精确遥测 + Safari 技术防护 + `DLC/google-deepmind` `@-ads,@-telemetry`）**：
+  - **顶部精确置顶 `REJECT`（4 条固定锚点；不再自动拉取 `DLC/google@ads/@telemetry`，放行 Google 商业广告，并豁免 `video-stats.video.google.com`）**：
+    `firebaselogging-pa.googleapis.com`、`crashlyticsreports-pa.googleapis.com`、`clientmetrics-pa.googleapis.com`（Google 遥测），以及 `proxy-safebrowsing.googleapis.com`（Safari 安全浏览假报错技术防护）
+  - 其余 AI 与 Google 母域（`GOOGLE_AI_AND_PARENT_SUFFIXES` 42 条后缀 + 3 条关键词 + `DLC/google-deepmind` 随上游 DLC 动态同步）全部 `PROXY`。
 - **2.4 Meta AI / Copilot / xAI / 独立 AI + `DLC/category-ai-!cn`（`@-ads,@-telemetry`）**：
+  - 顶部精确拦截：`META_PRE_L2_REJECT_DOMAINS`（`ep2.facebook.com`、`pixel.facebook.com`、`an.facebook.com` → `REJECT`，防被 `facebook.com` 吞没）
   - `META_COPILOT_SUFFIXES`（共 16 条）+ `IP-ASN,32934,PROXY,no-resolve`：
     - Meta AI + Meta 母域 + 独立 AI（12 条：`muse.ai`、`meta.ai`、`metaaivm.com`、`llama.com`、`ai.meta.com`、`meta.com`、`facebook.com`、`fb.com`、`fb.me`、`fbcdn.net`、`forefront.ai`、`devv.ai`）
     - 微软 AI（4 条：`copilot.microsoft.com`、`copilot.cloud.microsoft`、`designer.microsoft.com`、`copilotstudio.microsoft.com`，不代理 `m365.cloud.microsoft`）
   - xAI & 独立/国际 AI：`grok.com`、`x.ai`、`perplexity.ai`、`pplx.ai`、`groq.com`、`midjourney.com`、`cursor.com`、`cursor.sh`、`cursorapi.com`、`character.ai`、**`kimi.ai`、`moonshot.ai`、`minimax.io`**
 - **2.5 特性开关 & 流媒体短链保护**：
-  - `statsig.com`、`statsigapi.net`、`statsigcdn.com`、`disneyplus.bn5x.net`（紧贴第 3 层 `REJECT` 正上方；`sentry.io`/`segment.io` 已移至第 3 层）。
+  - `statsig.com`、`statsigapi.net`、`statsigcdn.com`、`disneyplus.bn5x.net`（紧贴第 3 层 `REJECT` 正上方）。
 
 ---
 
-## 第 3 层：轻量高精准去广告 + 客户端遥测 + PCDN（双端约 978 条 `REJECT`）
+## 第 3 层：五巨头精准遥测 + 国内去广告 + PCDN（海外商业广告放行）
 
-- **广告与遥测合并清单**：
-  - **组 ③ 客户端遥测（9 条）**：`browser-intake-datadoghq.com`、`browser-intake-us5-datadoghq.com`、`http-intake.logs.us5.datadoghq.com`、`o33249.ingest.sentry.io`、`o33249.ingest.us.sentry.io`、`o1158394.ingest.us.sentry.io`、`copilot-telemetry-service.githubusercontent.com`、`copilot-telemetry.githubusercontent.com`、`openai.qualtrics.com`
-  - **112 条核心联盟后缀 `CORE_AD_SUFFIXES`**：含 Google 独立广告域与 14 条 `-cn` 广告变体、Apple/ByteDance/Tencent/Baidu/Alibaba/Umeng/Segment/CSJ/DoubleVerify/追踪广告网络（`csjplatform.com`、`segment.io`、`segment.com`、`umeng.com`、`umengcloud.com`、`gdt.qq.com`、`e.qq.com`、`bugly.qq.com`、`pangolin-sdk-toutiao*.com`、`dv.tech`、`doubleverify.com`、`crazyegg.com`、`ethicalads.io`、`hsadspixel.net`、`hs-analytics.net`、`collect.wpsmail.net` 等）
-  - **16 条精确遥测/死域/畸形端 `LAYER3_EXACT_REJECT_DOMAINS`**：含 `status-ipv6.jpush.cn`、`hilo.bilibili.com`、`hif-dliq.deepseek.com`、`aweme.snssdk.com%28null%29`、精确 `dutils.com` 上报子域（豁免 `api-verify.dutils.com` 与 `sdk-push.dutils.com`）、以及纯遥测/死域主机名（`applog.zijieapi.com`、`log.snssdk.com`、`apmplus.volces.com`、`unitelogreport.reader.qq.com`、`dw-online.ksosoft.com`、`shuc-android.ksord.com`、`pre-api.miui.security.xiaomi.com`）
-  - **DLC 高精准广告**：`DLC/category-ads-all` + 15 家主流厂商 `@ads`（`google`、`bytedance`、`tencent`、`xiaomi`、`apple`、`baidu`、`alibaba`、`meta`、`microsoft`、`netease`、`jd`、`iqiyi`、`kuaishou`、`bilibili`、`qihoo360`）
+- **遥测与国内广告合并清单**：
+  - **13 条第 3 层精确遥测 `LAYER3_TELEMETRY_REJECT_DOMAINS`**（仅 TikTok / Anthropic / OpenAI）：
+    `analytics.tiktok.com`、`ads-api.tiktok.com`、`ads-sg.tiktok.com`、`business-api.tiktok.com`、`o1158394.ingest.us.sentry.io`、`o1158394.ingest.sentry.io`、`http-intake.logs.us5.datadoghq.com`、`browser-intake-us5.datadoghq.com`、`api.honeycomb.io`、`cdn.usefathom.com`、`o33249.ingest.sentry.io`、`o33249.ingest.us.sentry.io`、`browser-intake-datadoghq.com`
+  - **7 条第 3 层五巨头后缀 `FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES`**：
+    `app-measurement.com`（Google Firebase 移动测量）、`pangleglobal.com`、`pangle.io`、`pangle.com`、`tiktokpangle-cdn-us.com`（TikTok Pangle 体系）、`segment.io`、`segment.com`（OpenAI / Anthropic Segment 上报）
+  - **44 条国内及 Google `-cn` 广告后缀 `DOMESTIC_AD_SUFFIXES`**：14 条 Google `-cn` 中国域广告变体（`GOOGLE_CN_AD_VARIANTS`）+ 30 条国产广告/统计联盟后缀（`pangolin-sdk-toutiao*.com`、`pangolin-dsp-toutiao.com`、`ctobsnssdk.com`、`csjplatform.com`、`miaozhen.com`、`mmstat.com`、`cnzz.com`、`tanx.com`、`alimama.alicdn.com`、`gdt.qq.com`、`e.qq.com`、`bugly.qq.com`、`rmonitor.qq.com`、`mobads*.baidu.com`、`ada/crs/kstj.baidu.com`、`adgeo.163.com`、`cm.jd.com`、`market.aliyun.com`、`adview.cn`、`cupid.iqiyi.com`、`ad.12306.cn`、`umeng.com`、`umengcloud.com`、`zztfly.com`、`collect.wpsmail.net`）
+  - **16 条精确死域/国产埋点 `LAYER3_EXACT_REJECT_DOMAINS`**：含 `status-ipv6.jpush.cn`、`hilo.bilibili.com`、`hif-dliq.deepseek.com`、`aweme.snssdk.com%28null%29`、精确 `dutils.com` 上报子域（豁免 `api-verify.dutils.com` 与 `sdk-push.dutils.com`）、以及纯遥测/死域主机名（`applog.zijieapi.com`、`log.snssdk.com`、`apmplus.volces.com`、`unitelogreport.reader.qq.com`、`dw-online.ksosoft.com`、`shuc-android.ksord.com`、`pre-api.miui.security.xiaomi.com`）
+  - **国内 DLC 广告**：仅提取 `DLC/cn` 中的 `@ads` 与 `@telemetry`（剔除已由精准清单覆盖的项；**彻底移除 `DLC/category-ads-all`、海外厂商 `@ads`、`doubleverify`/`dv.tech`、`copilot-telemetry*` 与海外商业广告联盟**，释放 `byteoversea.com` 回归 `PROXY`）
   - **严格豁免（永不拦截）**：`DLC/category-httpdns-cn`（如 `httpdns.bilivideo.com`、`dns.weixin.qq.com.cn`）+ 6 条功能 API/推送（`graph.instagram.com`、`graph-fallback.instagram.com`、`push.qq.com`、`mpush.qq.com`、`cloudpush.iqiyi.com`、`mipcache.bdstatic.com`）+ 第 2 层 AI 保护集（`domain_in_suffix_set` 严格标签边界）
 - **3.1 P2P/STUN 刷屏降噪（37 条）**：14 条精确 `DOMAIN`（B 站 STUN/Tracker + 6 条火山引擎 `ndcpp.com` 脑控域）+ 21 条边缘 PCDN 后缀（`mcdn.bilivideo.cn`、`pkoplink.com`、抖音轮换 `ankltoken.com`/`yingt.fun` 等）+ 2 条关键词（`live-p2p-tracker`、`ccc-live-tracker`）。
 
@@ -94,9 +98,9 @@
 
 ## 第 4 ~ 5 层：平台补充、`DLC/github`、Apple 分支与检测站（`PROXY`）
 
-- **第 4 层**：6 条日志验证增量（`github-avatars.oss-cn-hongkong.aliyuncs.com`、`ibyteimg.com`、`line-website.com`、`oklink.com`、`pipopayment.us`、`tiktokpangle-cdn-us.com`）+ `DLC/github`（`@-ads,@-telemetry`）+ `DLC/apple-intelligence` + Safari OHTTP（`safebrowsing.apple`、`ohttp-relay1.fastly-edge.com`）；
+- **第 4 层**：5 条日志验证增量（`github-avatars.oss-cn-hongkong.aliyuncs.com`、`ibyteimg.com`、`line-website.com`、`oklink.com`、`pipopayment.us`；`tiktokpangle-cdn-us.com` 已迁入第 3 层 `REJECT`）+ 全量 `DLC/github` + `DLC/apple-intelligence` + Safari OHTTP（`safebrowsing.apple`、`ohttp-relay1.fastly-edge.com`）；
   - `--apple a`（SR 默认）：加 `DLC/apple-tvplus` 与 `APPLE_SR_US_ONLY_SUFFIXES`（19 域）；
-  - `--apple b`（FlClash 默认）：加 `APPLE_COMMON_SUFFIXES`、`DLC/apple`、`DLC/icloud`（`@-ads,@-telemetry`）。
+  - `--apple b`（FlClash 默认）：加 `APPLE_COMMON_SUFFIXES`、全量 `DLC/apple`、`DLC/icloud`。
 - **第 5 层（37 个审计锚点）**：`1ms.dog`、`1msapp.com`、`1ms.one` + `DLC/category-ip-geo-detect`（`@-cn,@-ads`）。
 
 ---
@@ -115,7 +119,7 @@
 ## 第 7 层：清洗版海外主干（`PROXY`）
 
 - 来源：`OVERSEAS_PROXY_DELTA_DOMAINS`（13 域与 `DLC/geolocation-!cn` 自动差集自校准，当前由 `L7-Delta` 输出 11 域；已获 `geolocation-!cn` 收录的 `alibabacloud.com`、`cnpmjs.org` 随 `L7-DLC` 输出）+ 清洗版 `DLC/geolocation-!cn`；
-- 自动减除：① `@cn`/`@ads`/`@telemetry`；② 第 2/3/5 层与方案 B 已覆盖域（含 `CORE_AD_SUFFIXES`、`GOOGLE_CN_AD_VARIANTS`、`LAYER3_TELEMETRY_REJECT_DOMAINS`）；③ `LAYER7_REMOVED_KEYWORDS`（`aws`/`amazon`）；④ **全部第 8 层微软直连域**（`windowsupdate.com`、`microsoft.com`、`office.com`、`msedge.net` 等，确保 Windows 更新不走代理）；⑤ `--apple a` 时同步减除第 6.0 层通用 Apple 域。
+- 自动减除：① `@cn`（**刻意保留海外商业广告 `@ads`/`@telemetry` 走第 7 层直出 `PROXY`**）；② 第 2/3/5 层明确拦截清单（含 `DOMESTIC_AD_SUFFIXES`、`FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES`、`LAYER3_TELEMETRY_REJECT_DOMAINS` 等）；③ `LAYER7_REMOVED_KEYWORDS`（`aws`/`amazon`）；④ **全部第 8 层微软直连域**（`windowsupdate.com`、`microsoft.com`、`office.com`、`msedge.net` 等，确保 Windows 更新不走代理）；⑤ `--apple a` 时同步减除第 6.0 层通用 Apple 域。
 
 ---
 
@@ -124,7 +128,7 @@
 - **8.0 微软通用直连**：清洗版 `DLC/microsoft`（剔除 GitHub、Bing、Copilot/OpenAI 代理域及 `@ads`/`@telemetry`，`windowsupdate.com`、`microsoft.com` 等在此直连）；
 - **8.1 国内总集与自动差集 Delta**：
   - 骨干：`DLC/cn`（剔除 `DLC_CN_EXCLUDED_DOMAINS` 与 `@ads`/`@telemetry`）+ `DLC/category-ai-cn`（含 `deepseek.com`/`doubao.com`/`kimi.com`/`moonshot.cn`/`minimaxi.com`/`qwen.ai`/`qwenlm.ai`/`tongyi.com`/`yiyan.baidu.com` 等）；
-  - 自动差集 Delta（仅输出当前 DLC 尚未覆盖的条目，当前 **113 条**）：`BYTEDANCE_CN_DELTA_SUFFIXES`（87 条）+ `CN_DOMESTIC_DELTA_SUFFIXES`（33 条，含 `weshineapp.com`）+ `CN_DOMESTIC_AI_DELTA_SUFFIXES`（7 条：`xfyun.com`/`stepfun.com`/`lingyiwanwu.com`/`lingyi.org`/`minimax.chat`/`baichuan.tech`/`chatglm.site`）+ `yuque.com`；
+  - 自动差集 Delta（仅输出当前 DLC 尚未覆盖的条目，当前 **115 条**）：`BYTEDANCE_CN_DELTA_SUFFIXES`（87 条）+ `CN_DOMESTIC_DELTA_SUFFIXES`（35 条，含 `weshineapp.com`、`123clouddrive.net`、`qnqcdn.net`）+ `CN_DOMESTIC_AI_DELTA_SUFFIXES`（7 条：`xfyun.com`/`stepfun.com`/`lingyiwanwu.com`/`lingyi.org`/`minimax.chat`/`baichuan.tech`/`chatglm.site`）+ `yuque.com`；
   - FlClash 将非正则域打入 `rule-providers.cn-domain`（`type: inline`），正则表达式留在 `rules:` 的 `L8.1-Regex`；Shadowrocket 全量内联于 `rules` 并补 `DOMAIN-SUFFIX,cn,DIRECT`。
 - **8.2 国内 IP 兜底**：`GEOIP,CN,DIRECT,no-resolve`（FlClash 可传 `--drop-geoip-cn` 省略）。
 - **第 9 层**：FlClash 为 `MATCH,<PROXY_GROUP>`；Shadowrocket 为 `FINAL,PROXY` 后接 `[URL Rewrite]` 与 `[MITM]`（`*.google.cn`）。

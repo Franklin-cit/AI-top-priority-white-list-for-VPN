@@ -153,8 +153,12 @@ FLCLASH_TENCENT_UDP_PROCESSES = (
 )
 
 # ---------------------------------------------------------------------------
-# Layer 2: AI Platforms & Essential Companions (Group 1 only) + Scheme B
+# Layer 2: AI Platforms & Essential Companions (Group 1 only) + 5-Vendor Pinpoint Telemetry
 # ---------------------------------------------------------------------------
+OPENAI_PRE_L2_REJECT_DOMAINS = (
+    "bzr.openai.com",
+    "openai.qualtrics.com",
+)
 OPENAI_SUFFIXES = (
     "openai.com",
     "chatgpt.com",
@@ -202,22 +206,15 @@ ANTHROPIC_SUFFIXES = (
     "claudeusercontent.com",
 )
 ANTHROPIC_KEYWORDS = ("claude", "anthropic")
-ANTHROPIC_EXACT_DOMAINS = ("cdn.usefathom.com",)
+ANTHROPIC_EXACT_DOMAINS = ()
 
-# Scheme B: pinpoint Google own-domain ad/telemetry endpoints REJECTED above Layer 2.3
-# Deliberately exempts video-stats.video.google.com (YouTube playback telemetry / watch progress).
+# Google pinpoint telemetry & Safari Safe Browsing technical guard above Layer 2.3
+# Commercial Google ads pass through via Google parent proxy rules; video-stats stays PROXY.
 SCHEME_B_GOOGLE_REJECT_DOMAINS = (
-    "adservice.google.com",
-    "analytics.google.com",
+    "firebaselogging-pa.googleapis.com",
     "crashlyticsreports-pa.googleapis.com",
     "clientmetrics-pa.googleapis.com",
-    "imasdk.googleapis.com",
-    "mail-ads.google.com",
-    "ogads-pa.googleapis.com",
-    "pagead.l.google.com",
-    "partnerad.l.google.com",
     "proxy-safebrowsing.googleapis.com",
-    "www-google-analytics.l.google.com",
 )
 SCHEME_B_EXEMPT_DOMAINS = ("video-stats.video.google.com",)
 
@@ -273,6 +270,12 @@ MICROSOFT_AI_SUFFIXES = (
     "designer.microsoft.com",
     "copilotstudio.microsoft.com",
 )
+# Meta pinpoint telemetry REJECTED above Layer 2.4 before facebook.com parent PROXY rule
+META_PRE_L2_REJECT_DOMAINS = (
+    "ep2.facebook.com",
+    "pixel.facebook.com",
+    "an.facebook.com",
+)
 META_COPILOT_SUFFIXES = (
     "muse.ai",
     "meta.ai",
@@ -316,7 +319,8 @@ LAYER25_PROTECTION_SUFFIXES = (
 )
 
 # ---------------------------------------------------------------------------
-# Layer 3: Lightweight High-Precision Adblock, Telemetry & PCDN Guards
+# Layer 3: Domestic Ads/Telemetry + 5-Vendor Pinpoint Telemetry + PCDN Guards
+# (Overseas commercial ads pass through PROXY by design.)
 # ---------------------------------------------------------------------------
 GOOGLE_CN_AD_VARIANTS = (
     "googlesyndication-cn.com",
@@ -335,61 +339,15 @@ GOOGLE_CN_AD_VARIANTS = (
     "googleadsserving.cn",
 )
 
-CORE_AD_SUFFIXES = (
-    "doubleclick.net",
-    "doubleclick.com",
-    "admob.com",
-    "2mdn.net",
-    "googlesyndication.com",
-    "googleadservices.com",
-    "google-analytics.com",
-    "googleanalytics.com",
-    "googleads.com",
-    "googletraveladservices.com",
-    "googletagmanager.com",
-    "googletagservices.com",
-    "app-measurement.com",
+# Domestic-only curated ads/telemetry + Google -cn variants embedded in Chinese apps
+DOMESTIC_AD_SUFFIXES = (
     *GOOGLE_CN_AD_VARIANTS,
-    "adjust.com",
-    "adjust.io",
-    "flurry.com",
-    "appsflyer.com",
-    "appsflyersdk.com",
-    "branch.io",
-    "bn5x.net",
-    "omtrdc.net",
-    "2o7.net",
-    "demdex.net",
-    "everesttech.net",
-    "scorecardresearch.com",
-    "quantserve.com",
-    "taboola.com",
-    "outbrain.com",
-    "criteo.com",
-    "criteo.net",
-    "rubiconproject.com",
-    "pubmatic.com",
-    "openx.net",
-    "adnxs.com",
-    "adsrvr.org",
-    "advertising.com",
-    "moatads.com",
-    "iasds01.com",
-    "adsafeprotected.com",
-    "unityads.unity3d.com",
-    "applovin.com",
-    "applvn.com",
-    "vungle.com",
-    "chartboost.com",
-    "inmobi.com",
-    "ironsrc.com",
-    "supersonicads.com",
-    "pangleglobal.com",
-    "pangle.io",
-    "pangle.com",
     "pangolin-sdk-toutiao.com",
-    "byteoversea.com",
-    "mintegral.com",
+    "pangolin-sdk-toutiao1.com",
+    "pangolin-sdk-toutiao-b.com",
+    "pangolin-dsp-toutiao.com",
+    "ctobsnssdk.com",
+    "csjplatform.com",
     "miaozhen.com",
     "mmstat.com",
     "cnzz.com",
@@ -398,6 +356,7 @@ CORE_AD_SUFFIXES = (
     "gdt.qq.com",
     "e.qq.com",
     "bugly.qq.com",
+    "rmonitor.qq.com",
     "mobads.baidu.com",
     "mobads-logs.baidu.com",
     "ada.baidu.com",
@@ -409,31 +368,9 @@ CORE_AD_SUFFIXES = (
     "adview.cn",
     "cupid.iqiyi.com",
     "ad.12306.cn",
-    "vortex.data.microsoft.com",
-    "ogma.iad.appboy.com",
-    "amazon-adsystem.com",
-    "awstrack.me",
-    "app-analytics-services.com",
-    "app-analytics-services-att.com",
-    "app-ads-services.com",
     "umeng.com",
-    "zefrdata.com",
-    "ampaeservices.com",
-    "checktrustworthiness.com",
-    "braze.com",
-    "hightouch-events.com",
     "umengcloud.com",
-    "pangolin-sdk-toutiao1.com",
-    "pangolin-sdk-toutiao-b.com",
-    "ctobsnssdk.com",
     "zztfly.com",
-    "csjplatform.com",
-    "dv.tech",
-    "doubleverify.com",
-    "crazyegg.com",
-    "ethicalads.io",
-    "hsadspixel.net",
-    "hs-analytics.net",
     "collect.wpsmail.net",
 )
 
@@ -456,17 +393,34 @@ LAYER3_EXACT_REJECT_DOMAINS = (
     "pre-api.miui.security.xiaomi.com",
 )
 
-# Group 3 client telemetry & survey endpoints explicitly routed to Layer 3 REJECT
+# Exact hostnames for the 5-vendor telemetry scope (TikTok + Anthropic + OpenAI)
 LAYER3_TELEMETRY_REJECT_DOMAINS = (
-    "browser-intake-datadoghq.com",
-    "browser-intake-us5-datadoghq.com",
+    # TikTok telemetry & ad API endpoints
+    "analytics.tiktok.com",
+    "ads-api.tiktok.com",
+    "ads-sg.tiktok.com",
+    "business-api.tiktok.com",
+    # Anthropic & OpenAI Sentry / Datadog / Honeycomb / Fathom telemetry
+    "o1158394.ingest.us.sentry.io",
+    "o1158394.ingest.sentry.io",
     "http-intake.logs.us5.datadoghq.com",
+    "browser-intake-us5.datadoghq.com",
+    "api.honeycomb.io",
+    "cdn.usefathom.com",
     "o33249.ingest.sentry.io",
     "o33249.ingest.us.sentry.io",
-    "o1158394.ingest.us.sentry.io",
-    "copilot-telemetry-service.githubusercontent.com",
-    "copilot-telemetry.githubusercontent.com",
-    "openai.qualtrics.com",
+    "browser-intake-datadoghq.com",
+)
+
+# Suffixes for the 5-vendor telemetry scope (Google mobile measurement, TikTok Pangle, Segment)
+FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES = (
+    "app-measurement.com",
+    "pangleglobal.com",
+    "pangle.io",
+    "pangle.com",
+    "tiktokpangle-cdn-us.com",
+    "segment.io",
+    "segment.com",
 )
 
 # Functional APIs / push endpoints tagged @ads in DLC that must NOT be blocked
@@ -700,7 +654,6 @@ PLATFORM_44_LOG_VERIFIED_DELTAS = (
     "line-website.com",
     "oklink.com",
     "pipopayment.us",
-    "tiktokpangle-cdn-us.com",
 )
 
 OVERSEAS_PROXY_DELTA_DOMAINS = (
@@ -771,6 +724,8 @@ CN_DOMESTIC_DELTA_SUFFIXES = (
     "dittocdn.com",
     "geevisit.com",
     "weshineapp.com",
+    "123clouddrive.net",
+    "qnqcdn.net",
 )
 
 BYTEDANCE_CN_DELTA_SUFFIXES = (
@@ -871,6 +826,8 @@ EXPECTED_SR_DOMESTIC_NON_CN = (
     "bbdc.cn",
     "bubei.com.cn",
     "weshineapp.com",
+    "123clouddrive.net",
+    "qnqcdn.net",
 )
 
 EXPECTED_CRYPTO_PROXY_AUDIT = ("binance.com", "okx.com", "bybit.com", "coinbase.com", "oklink.com")
@@ -887,10 +844,39 @@ EXPECTED_CN_DOMESTIC_AI_AUDIT = (
 )
 EXPECTED_RELOCATED_PROXY_AUDIT = ("alibabacloud.com", "cnpmjs.org", "zoom.us", "ieee.org")
 EXPECTED_TELEMETRY_REJECT_AUDIT = (
+    *OPENAI_PRE_L2_REJECT_DOMAINS,
+    *SCHEME_B_GOOGLE_REJECT_DOMAINS,
+    *META_PRE_L2_REJECT_DOMAINS,
     *LAYER3_TELEMETRY_REJECT_DOMAINS,
+    "app-measurement.com",
+    "pangleglobal.com",
+    "pangle.io",
+    "pangle.com",
+    "tiktokpangle-cdn-us.com",
+    "api.segment.io",
     "segment.io",
     "segment.com",
     "csjplatform.com",
+)
+# Overseas commercial ads & non-5-vendor telemetry that MUST NOT be REJECTed
+OVERSEAS_ADS_NON_REJECT_AUDIT = (
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "adservice.google.com",
+    "pagead.l.google.com",
+    "ogads-pa.googleapis.com",
+    "ogads-pa.clients6.google.com",
+    "criteo.com",
+    "taboola.com",
+    "appsflyer.com",
+    "adjust.com",
+    "byteoversea.com",
+    "doubleverify.com",
+    "dv.tech",
+    "copilot-telemetry-service.githubusercontent.com",
+    "copilot-telemetry.githubusercontent.com",
 )
 
 
