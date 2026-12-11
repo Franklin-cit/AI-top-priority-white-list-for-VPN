@@ -28,13 +28,13 @@
     5. `+.in-addr.arpa` / `+.ip6.arpa` → `rcode://name_error`
     6. `rule-set:cn-domain` & `rule-set:private` → 国内 DoH `223.5.5.5`/`223.6.6.6`
   - `proxy-server-nameserver`：`https://223.5.5.5/dns-query`、`https://223.6.6.6/dns-query` 与 `tls://223.5.5.5:853`（高可用阿里纯 IP DoH/DoT 组合，替换在移动端易超时的 `1.12.12.12`）；
-- `sniffer`：`enable: true`、`force-dns-mapping: true`、`parse-pure-ip: true`，`HTTP` 仅限 `["80", "8080"]`，`QUIC`/`TLS` 监听 `["443", "8443"]`，`skip-domain` 含 `+.mijia.cloud`、`+.push.apple.com`、`+.mcdn.bilivideo.cn`、`data.bilibili.com`、`www.workbuddy.cn`、`long.weixin.qq.com` 等 15 条；
+- `sniffer`：`enable: true`、`force-dns-mapping: true`、`parse-pure-ip: true`，`HTTP` 仅限 `["80", "8080"]`，`QUIC`/`TLS` 监听 `["443", "8443"]`，`skip-domain` 含 `+.mijia.cloud`、`+.push.apple.com`、`+.mcdn.bilivideo.cn`、`data.bilibili.com`、`www.workbuddy.cn`、`long.weixin.qq.com`、`conna.gj.qq.com`、`connb.gj.qq.com`、`connc.gj.qq.com` 等 17 条；
 - `proxies`：为 `type: vless` 节点统一升级/补齐 `packet-encoding: xudp`；
 - `proxy-groups`：自动将 `http://` 测速链接升级为 `https://`，`url-test`/`fallback`/`load-balance` 组补全 `lazy: true` 与 `interval >= 300s`，并自动扁平化仅含单一节点的冗余测速子组及不可达孤儿组；
-- `rule-providers`：仅保留本地 **`private`** 与 **`cn-domain`**（均为 `type: inline, behavior: domain`；含 `DLC/cn` + `DLC/category-ai-cn` + 自动差集 Delta `115` 域，含 `123clouddrive.net`/`qnqcdn.net`，自动剥离 `DLC_CN_EXCLUDED_DOMAINS` 6 域及第 3 层国内广告/PCDN 域以免污染 `fake-ip-filter`，正则表达式不在 `payload:` 中而是写到 `rules:`）。
+- `rule-providers`：仅保留本地 **`private`** 与 **`cn-domain`**（均为 `type: inline, behavior: domain`；含 `DLC/cn` + `DLC/category-ai-cn` + 自动差集 Delta，动态补齐 `123clouddrive.net`/`qnqcdn.net`/`ankltoken.com`/`qrstuvwxyzab.com`/`bdgp.cc`/`yingt.fun` 等尚未被上游收录的条目，并自动剥离 `DLC_CN_EXCLUDED_DOMAINS` 6 域及第 3 层国内广告/PCDN 域以免污染 `fake-ip-filter`，正则表达式不在 `payload:` 中而是写到 `rules:`）。
 
 ### 2. Shadowrocket (`[General]` 段)
-- `ipv6 = false`、`prefer-ipv6 = false`、`bypass-system = true`、`hijack-dns = *:53`、`block-quic = all-proxy`、`dns-direct-fallback-proxy = false`；
+- `ipv6 = false`、`prefer-ipv6 = false`、`bypass-system = true`、`hijack-dns = *:53`、`block-quic = always-allow`（避免 SR 在 `[Rule]` 前置注入全局 UDP 443 `REJECT` 抢先截断第 1.5 层 QQ/微信 UDP 443 白名单）、`dns-direct-fallback-proxy = false`；
 - `dns-server = https://223.5.5.5/dns-query#no-h3`；
 - `fallback-dns-server = https://223.6.6.6/dns-query#no-h3`（已移除移动网络 100% 超时的 `1.12.12.12`）。
 
@@ -91,8 +91,8 @@
   - **44 条国内及 Google `-cn` 广告后缀 `DOMESTIC_AD_SUFFIXES`**：14 条 Google `-cn` 中国域广告变体（`GOOGLE_CN_AD_VARIANTS`）+ 30 条国产广告/统计联盟后缀（`pangolin-sdk-toutiao*.com`、`pangolin-dsp-toutiao.com`、`ctobsnssdk.com`、`csjplatform.com`、`miaozhen.com`、`mmstat.com`、`cnzz.com`、`tanx.com`、`alimama.alicdn.com`、`gdt.qq.com`、`e.qq.com`、`bugly.qq.com`、`rmonitor.qq.com`、`mobads*.baidu.com`、`ada/crs/kstj.baidu.com`、`adgeo.163.com`、`cm.jd.com`、`market.aliyun.com`、`adview.cn`、`cupid.iqiyi.com`、`ad.12306.cn`、`umeng.com`、`umengcloud.com`、`zztfly.com`、`collect.wpsmail.net`）
   - **16 条精确死域/国产埋点 `LAYER3_EXACT_REJECT_DOMAINS`**：含 `status-ipv6.jpush.cn`、`hilo.bilibili.com`、`hif-dliq.deepseek.com`、`aweme.snssdk.com%28null%29`、精确 `dutils.com` 上报子域（豁免 `api-verify.dutils.com` 与 `sdk-push.dutils.com`）、以及纯遥测/死域主机名（`applog.zijieapi.com`、`log.snssdk.com`、`apmplus.volces.com`、`unitelogreport.reader.qq.com`、`dw-online.ksosoft.com`、`shuc-android.ksord.com`、`pre-api.miui.security.xiaomi.com`）
   - **国内 DLC 广告**：仅提取 `DLC/cn` 中的 `@ads` 与 `@telemetry`（剔除已由精准清单覆盖的项；**彻底移除 `DLC/category-ads-all`、海外厂商 `@ads`、`doubleverify`/`dv.tech`、`copilot-telemetry*` 与海外商业广告联盟**，释放 `byteoversea.com` 回归 `PROXY`）
-  - **严格豁免（永不拦截）**：`DLC/category-httpdns-cn`（如 `httpdns.bilivideo.com`、`dns.weixin.qq.com.cn`）+ 6 条功能 API/推送（`graph.instagram.com`、`graph-fallback.instagram.com`、`push.qq.com`、`mpush.qq.com`、`cloudpush.iqiyi.com`、`mipcache.bdstatic.com`）+ 第 2 层 AI 保护集（`domain_in_suffix_set` 严格标签边界）
-- **3.1 P2P/STUN 刷屏降噪（37 条）**：14 条精确 `DOMAIN`（B 站 STUN/Tracker + 6 条火山引擎 `ndcpp.com` 脑控域）+ 21 条边缘 PCDN 后缀（`mcdn.bilivideo.cn`、`pkoplink.com`、抖音轮换 `ankltoken.com`/`yingt.fun` 等）+ 2 条关键词（`live-p2p-tracker`、`ccc-live-tracker`）。
+  - **严格豁免（永不拦截）**：`DLC/category-httpdns-cn`（如 `httpdns.bilivideo.com`、`dns.weixin.qq.com.cn`）+ 7 条功能 API/推送（`graph.instagram.com`、`graph-fallback.instagram.com`、`push.qq.com`、`mpush.qq.com`、`cloudpush.iqiyi.com`、`mipcache.bdstatic.com`、`i.snssdk.com`）+ 第 2 层 AI 保护集（`domain_in_suffix_set` 严格标签边界）
+- **3.1 P2P/STUN 刷屏降噪（37 条）**：14 条精确 `DOMAIN`（B 站 STUN/Tracker + 6 条火山引擎 `ndcpp.com` 脑控域）+ 21 条边缘 PCDN 后缀（`mcdn.bilivideo.cn`、`pkoplink.com`、抖音/PCDN 马甲域 `plovercrest.com`/`pureniox.com`/`0kkkkkt.com`/`auraex.cn` 等）+ 2 条关键词（`live-p2p-tracker`、`ccc-live-tracker`）。
 
 ---
 
@@ -128,7 +128,7 @@
 - **8.0 微软通用直连**：清洗版 `DLC/microsoft`（剔除 GitHub、Bing、Copilot/OpenAI 代理域及 `@ads`/`@telemetry`，`windowsupdate.com`、`microsoft.com` 等在此直连）；
 - **8.1 国内总集与自动差集 Delta**：
   - 骨干：`DLC/cn`（剔除 `DLC_CN_EXCLUDED_DOMAINS` 与 `@ads`/`@telemetry`）+ `DLC/category-ai-cn`（含 `deepseek.com`/`doubao.com`/`kimi.com`/`moonshot.cn`/`minimaxi.com`/`qwen.ai`/`qwenlm.ai`/`tongyi.com`/`yiyan.baidu.com` 等）；
-  - 自动差集 Delta（仅输出当前 DLC 尚未覆盖的条目，当前 **115 条**）：`BYTEDANCE_CN_DELTA_SUFFIXES`（87 条）+ `CN_DOMESTIC_DELTA_SUFFIXES`（35 条，含 `weshineapp.com`、`123clouddrive.net`、`qnqcdn.net`）+ `CN_DOMESTIC_AI_DELTA_SUFFIXES`（7 条：`xfyun.com`/`stepfun.com`/`lingyiwanwu.com`/`lingyi.org`/`minimax.chat`/`baichuan.tech`/`chatglm.site`）+ `yuque.com`；
-  - FlClash 将非正则域打入 `rule-providers.cn-domain`（`type: inline`），正则表达式留在 `rules:` 的 `L8.1-Regex`；Shadowrocket 全量内联于 `rules` 并补 `DOMAIN-SUFFIX,cn,DIRECT`。
+  - 自动差集 Delta（每次构建对本地 **134** 域 Delta 池与当前 `DLC/cn` + `category-ai-cn` 做自动差集自校准，仅输出 DLC 尚未覆盖的条目，具体条数随上游 DLC 快照动态变化）：`BYTEDANCE_CN_DELTA_SUFFIXES`（87 条）+ `CN_DOMESTIC_DELTA_SUFFIXES`（39 条，含 `weshineapp.com`、`123clouddrive.net`、`qnqcdn.net`、`ankltoken.com`、`qrstuvwxyzab.com`、`bdgp.cc`、`yingt.fun`）+ `CN_DOMESTIC_AI_DELTA_SUFFIXES`（7 条：`xfyun.com`/`stepfun.com`/`lingyiwanwu.com`/`lingyi.org`/`minimax.chat`/`baichuan.tech`/`chatglm.site`）+ `yuque.com`（1 条）；
+  - FlClash 将非正则域打入 `rule-providers.cn-domain`（`type: inline`），正则表达式留在 `rules:` 的 `L8.1-Regex`；Shadowrocket 全量内联于 `rules`（`DOMAIN-SUFFIX,cn,DIRECT` 随 `DLC/cn` 自动内联）。
 - **8.2 国内 IP 兜底**：`GEOIP,CN,DIRECT,no-resolve`（FlClash 可传 `--drop-geoip-cn` 省略）。
 - **第 9 层**：FlClash 为 `MATCH,<PROXY_GROUP>`；Shadowrocket 为 `FINAL,PROXY` 后接 `[URL Rewrite]` 与 `[MITM]`（`*.google.cn`）。

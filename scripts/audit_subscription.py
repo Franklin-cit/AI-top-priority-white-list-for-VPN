@@ -5,7 +5,7 @@ Uses only the Python standard library so it runs anywhere without extra packages
 (runs optional yaml.safe_load check in FlClash mode when PyYAML is available;
 otherwise full YAML syntax is validated via mihomo -t).
 Checks BOM/CRLF, empty rules, YAML proxy-groups validity, IP no-resolve flags, IPv6
-syntax, Scheme B pinpoint Google REJECT + AI priority over adblocking, first-match
+syntax, 5-vendor pinpoint telemetry REJECT + AI priority over adblocking, first-match
 shadowing, Google -cn ad variants, QUIC handling, DNS/Sniffer sanity, and provider behavior.
 """
 
@@ -41,6 +41,8 @@ from rule_catalog import (  # noqa: E402
     FLCLASH_NCSI_IPV6_REJECT,
     GOOGLE_AI_AND_PARENT_SUFFIXES,
     GOOGLE_CN_AD_VARIANTS,
+    GOOGLE_EXEMPT_DOMAINS,
+    GOOGLE_PRE_L2_REJECT_DOMAINS,
     LAYER3_AD_EXEMPT_DOMAINS,
     LAYER3_EXACT_REJECT_DOMAINS,
     LAYER7_REMOVED_KEYWORD_REASONS,
@@ -50,8 +52,6 @@ from rule_catalog import (  # noqa: E402
     OVERSEAS_ADS_NON_REJECT_AUDIT,
     PROVIDER_EXPECTED_BEHAVIOR,
     REQUIRED_AI_PROXY_DOMAINS,
-    SCHEME_B_EXEMPT_DOMAINS,
-    SCHEME_B_GOOGLE_REJECT_DOMAINS,
     SR_PCDN_NOISE_EXACT,
     SR_PCDN_NOISE_KEYWORDS,
     SR_PCDN_NOISE_SUFFIXES,
@@ -59,9 +59,18 @@ from rule_catalog import (  # noqa: E402
     domain_in_suffix_set,
     domain_matches,
 )
+from yaml_utils import (  # noqa: E402
+    AUTO_TEST_GROUP_TYPES,
+    extract_proxy_entries,
+    extract_yaml_top_blocks,
+    parse_proxy_group_entries,
+    parse_proxy_provider_entries,
+    split_inline_group_list,
+    strip_inline_comment,
+    strip_yaml_quotes,
+)
 
 IP_RULE_TYPES = {"IP-CIDR", "IP-CIDR6", "IP-ASN", "GEOIP"}
-AUTO_TEST_GROUP_TYPES = {"url-test", "fallback", "load-balance"}
 _BAD_PROXY_NS_HOSTS = frozenset(
     {
         "1.1.1.1",
@@ -78,8 +87,6 @@ _BAD_PROXY_NS_HOSTS = frozenset(
         "dns.alidns.com",
     }
 )
-_YAML_UNICODE_RE = re.compile(r"\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})")
-_FLOW_GROUP_RE = re.compile(r"^-\s*(?:&[A-Za-z0-9_.-]+\s+)?\{(?P<body>.*)\}\s*$")
 _GENERIC_RULESET_STEMS = {
     "shadowrocket",
     "surge",
@@ -131,177 +138,6 @@ class AuditReport:
             self.warn(msg)
 
 
-def _unescape_yaml_double_quoted(text: str) -> str:
-    return _YAML_UNICODE_RE.sub(
-        lambda m: chr(int(m.group(1) or m.group(2), 16)),
-        text,
-    )
-
-
-def _strip_yaml_quotes(text: str) -> str:
-    s = text.strip()
-    if len(s) >= 2:
-        if s[0] == '"' and s[-1] == '"':
-            return _unescape_yaml_double_quoted(s[1:-1])
-        if s[0] == "'" and s[-1] == "'":
-            return s[1:-1].replace("''", "'")
-    return s
-
-
-def _split_inline_comment(text: str) -> tuple[str, str]:
-    """Split a YAML line into (code_without_trailing_ws, comment_suffix) respecting quotes and escapes."""
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(text):
-        if escaped:
-            escaped = False
-            continue
-        if in_double and ch == "\\":
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or text[idx - 1].isspace()):
-            code = text[:idx].rstrip()
-            return code, text[len(code) :]
-    return text.rstrip(), ""
-
-
-def _strip_inline_comment(text: str) -> str:
-    return _split_inline_comment(text)[0]
-
-
-def _iter_flow_kvs(body: str) -> list[tuple[str, str]]:
-    """Parse top-level `key: value` pairs inside a YAML flow mapping `{...}` respecting quotes and brackets."""
-    pairs: list[tuple[str, str]] = []
-    n = len(body)
-    i = 0
-    while i < n:
-        while i < n and body[i] in " \t,":
-            i += 1
-        if i >= n:
-            break
-        # Read key (optionally quoted)
-        k_start = i
-        if body[i] in "'\"":
-            q = body[i]
-            i += 1
-            esc = False
-            while i < n:
-                ch = body[i]
-                i += 1
-                if esc:
-                    esc = False
-                elif q == '"' and ch == "\\":
-                    esc = True
-                elif ch == q:
-                    break
-            key = _strip_yaml_quotes(body[k_start:i])
-            while i < n and body[i] in " \t":
-                i += 1
-            if i >= n or body[i] != ":":
-                while i < n and body[i] != ",":
-                    i += 1
-                continue
-        else:
-            colon = body.find(":", i)
-            if colon == -1:
-                break
-            key = body[i:colon].strip()
-            i = colon
-        i += 1  # skip ':'
-        while i < n and body[i] in " \t":
-            i += 1
-        v_start = i
-        in_single = False
-        in_double = False
-        esc = False
-        bracket_depth = 0
-        brace_depth = 0
-        while i < n:
-            ch = body[i]
-            if esc:
-                esc = False
-                i += 1
-                continue
-            if in_double and ch == "\\":
-                esc = True
-                i += 1
-                continue
-            if ch == "'" and not in_double:
-                in_single = not in_single
-            elif ch == '"' and not in_single:
-                in_double = not in_double
-            elif not in_single and not in_double:
-                if ch == "[":
-                    bracket_depth += 1
-                elif ch == "]" and bracket_depth > 0:
-                    bracket_depth -= 1
-                elif ch == "{":
-                    brace_depth += 1
-                elif ch == "}" and brace_depth > 0:
-                    brace_depth -= 1
-                elif ch == "," and bracket_depth == 0 and brace_depth == 0:
-                    break
-            i += 1
-        val = body[v_start:i].strip()
-        if key:
-            pairs.append((key, val))
-        if i < n and body[i] == ",":
-            i += 1
-    return pairs
-
-
-def _find_bracket_span(text: str, start_pos: int) -> tuple[int, int] | None:
-    """Find matching `[...]` span starting at or after start_pos, respecting quotes and escapes."""
-    open_idx = text.find("[", start_pos)
-    if open_idx == -1:
-        return None
-    in_single = False
-    in_double = False
-    esc = False
-    depth = 0
-    for idx in range(open_idx, len(text)):
-        ch = text[idx]
-        if esc:
-            esc = False
-            continue
-        if in_double and ch == "\\":
-            esc = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif not in_single and not in_double:
-            if ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    return open_idx, idx + 1
-    return None
-
-
-def _replace_flow_bracket_list(text: str, key: str | None, new_list_literal: str) -> str:
-    """Replace the `[...]` list literal (for `key:` if given) without re.sub escape bugs or quote truncation."""
-    code, comment = _split_inline_comment(text)
-    search_from = 0
-    if key is not None:
-        m = re.search(rf"(?:^|[\s,{{]){re.escape(key)}\s*:\s*", code)
-        if not m:
-            return text
-        search_from = m.end()
-    span = _find_bracket_span(code, search_from)
-    if span is None:
-        return text
-    s, e = span
-    return f"{code[:s]}{new_list_literal}{code[e:]}{comment}"
-
-
 def _parse_rule_line(raw: str) -> tuple[str, str, str, bool] | None:
     """Parse a Clash/Shadowrocket rule string into (type, value, action, no_resolve)."""
     s = raw.strip()
@@ -312,11 +148,11 @@ def _parse_rule_line(raw: str) -> tuple[str, str, str, bool] | None:
         idx = s.rfind(",")
         if idx == -1:
             return None
-        return s.split(",", 1)[0].upper(), s[:idx], _strip_yaml_quotes(s[idx + 1 :]), False
+        return s.split(",", 1)[0].upper(), s[:idx], strip_yaml_quotes(s[idx + 1 :]), False
 
     parts = [p.strip() for p in s.split(",")]
     if len(parts) == 2 and parts[0].upper() in {"FINAL", "MATCH"}:
-        return parts[0].upper(), "", _strip_yaml_quotes(parts[1]), False
+        return parts[0].upper(), "", strip_yaml_quotes(parts[1]), False
     if len(parts) < 3:
         return None
 
@@ -327,7 +163,7 @@ def _parse_rule_line(raw: str) -> tuple[str, str, str, bool] | None:
         parts = parts[:-1]
     if len(parts) < 3:
         return None
-    action = _strip_yaml_quotes(parts[-1])
+    action = strip_yaml_quotes(parts[-1])
     value = ",".join(parts[1:-1])
     return typ, value, action, no_resolve
 
@@ -536,12 +372,12 @@ def _check_common_rules(
     provider_behaviors: dict[str, str] | None = None,
     inline_provider_matchers: dict[str, tuple[set[str], set[str]]] | None = None,
 ) -> dict[str, int]:
-    """Validate duplicates, IP no-resolve, IPv6 type, AI priority, Scheme B, and terminators."""
+    """Validate duplicates, IP no-resolve, IPv6 type, AI priority, 5-vendor telemetry, and terminators."""
     seen_exact: dict[str, int] = {}
     seen_key: dict[tuple[str, str], tuple[int, str]] = {}
     dup_count = 0
     bad_ip_count = 0
-    non_scheme_b_rejects = 0
+    l3_rejects = 0
     first_reject_idx: int | None = None
     ai_positions: dict[str, tuple[int, str]] = {}
     microsoft_ruleset_idx: int | None = None
@@ -646,13 +482,13 @@ def _check_common_rules(
         elif _is_reject_action(action) and typ != "AND":
             is_pre_l3_pin = (
                 val_low in OPENAI_PRE_L2_REJECT_DOMAINS
-                or val_low in SCHEME_B_GOOGLE_REJECT_DOMAINS
+                or val_low in GOOGLE_PRE_L2_REJECT_DOMAINS
                 or val_low in META_PRE_L2_REJECT_DOMAINS
                 or val_low in FLCLASH_NCSI_IPV6_REJECT
                 or domain_in_suffix_set(val_low, GOOGLE_AI_AND_PARENT_SUFFIXES)
             )
             if not is_pre_l3_pin:
-                non_scheme_b_rejects += 1
+                l3_rejects += 1
                 if first_reject_idx is None:
                     # Track Layer 3 boundary; pre-L2 pinpoint telemetry & NCSI guards sit inside L2
                     first_reject_idx = pos
@@ -719,7 +555,7 @@ def _check_common_rules(
     pre_l2_checks = [
         (d, has_openai_parent, "OpenAI pre-L2 pinpoint telemetry") for d in OPENAI_PRE_L2_REJECT_DOMAINS
     ] + [
-        (d, has_google_parent, "Google pre-L2 pinpoint telemetry/SafeBrowsing") for d in SCHEME_B_GOOGLE_REJECT_DOMAINS
+        (d, has_google_parent, "Google pre-L2 pinpoint telemetry/SafeBrowsing") for d in GOOGLE_PRE_L2_REJECT_DOMAINS
     ] + [
         (d, has_meta_parent, "Meta pre-L2 pinpoint telemetry") for d in META_PRE_L2_REJECT_DOMAINS
     ]
@@ -744,7 +580,7 @@ def _check_common_rules(
                     f"instead of REJECT (place '{pin_dom},REJECT' above '{hit_desc}')"
                 )
 
-    for ex_dom in SCHEME_B_EXEMPT_DOMAINS:
+    for ex_dom in GOOGLE_EXEMPT_DOMAINS:
         hit = _first_inline_match(
             ex_dom,
             parsed_entries,
@@ -777,8 +613,8 @@ def _check_common_rules(
                 strict,
             )
 
-    missing_core_ads: list[str] = []
-    misrouted_core_ads: list[str] = []
+    missing_l3_rejects: list[str] = []
+    misrouted_l3_rejects: list[str] = []
     for ad_suf in (*DOMESTIC_AD_SUFFIXES, *FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES):
         hit = _first_inline_match(
             ad_suf,
@@ -787,18 +623,18 @@ def _check_common_rules(
             inline_provider_matchers=inline_provider_matchers,
         )
         if hit is None:
-            missing_core_ads.append(ad_suf)
+            missing_l3_rejects.append(ad_suf)
         elif not _is_reject_action(hit[2]):
-            misrouted_core_ads.append(f"{ad_suf}->{hit[2]}@L{hit[1]}({hit[3]})")
-    if misrouted_core_ads:
-        preview = ", ".join(misrouted_core_ads[:10])
-        suffix = f" (+{len(misrouted_core_ads) - 10} more)" if len(misrouted_core_ads) > 10 else ""
+            misrouted_l3_rejects.append(f"{ad_suf}->{hit[2]}@L{hit[1]}({hit[3]})")
+    if misrouted_l3_rejects:
+        preview = ", ".join(misrouted_l3_rejects[:10])
+        suffix = f" (+{len(misrouted_l3_rejects) - 10} more)" if len(misrouted_l3_rejects) > 10 else ""
         report.gate(f"Layer 3 domestic ads / 5-vendor telemetry shadowed before REJECT: {preview}{suffix}", strict)
-    if missing_core_ads:
-        preview = ", ".join(missing_core_ads[:10])
-        suffix = f" (+{len(missing_core_ads) - 10} more)" if len(missing_core_ads) > 10 else ""
+    if missing_l3_rejects:
+        preview = ", ".join(missing_l3_rejects[:10])
+        suffix = f" (+{len(missing_l3_rejects) - 10} more)" if len(missing_l3_rejects) > 10 else ""
         report.gate(
-            f"Layer 3 domestic ads / 5-vendor telemetry missing {len(missing_core_ads)} rule(s): {preview}{suffix}",
+            f"Layer 3 domestic ads / 5-vendor telemetry missing {len(missing_l3_rejects)} rule(s): {preview}{suffix}",
             strict,
         )
 
@@ -1096,7 +932,7 @@ def _check_common_rules(
         "duplicates": dup_count,
         "bad_ip": bad_ip_count,
         "checkers": len(checkers_found),
-        "non_scheme_b_rejects": non_scheme_b_rejects,
+        "l3_rejects": l3_rejects,
     }
 
 
@@ -1148,7 +984,7 @@ def audit_shadowrocket(
     elif not indexed_rules:
         report.error("[Rule] section contains 0 rules")
 
-    eff_strict = strict or profile in {"lite", "full"}
+    eff_strict = strict or profile == "full"
     if general.get("ipv6", "").lower() != "false":
         report.gate("[General] 'ipv6 = false' is recommended to prevent carrier IPv6 leaks", eff_strict)
     if general.get("prefer-ipv6", "").lower() != "false":
@@ -1209,20 +1045,34 @@ def audit_shadowrocket(
     )
     has_udp443_reject = any("PROTOCOL,UDP" in r and "DEST-PORT,443" in r and "REJECT" in r for r in rule_texts)
 
-    if not block_quic and not has_udp443_reject:
-        report.gate("No QUIC (UDP 443) blocking configured (TCP-over-TCP nodes such as VLESS/AnyTLS may stall)", eff_strict)
-    elif block_quic == "all":
+    if block_quic == "all":
         report.gate(
             "[General] 'block-quic = all' overrides [Rule] DIRECT and blocks QQ/WeChat custom UDP (:8000/:80); "
-            "prefer 'block-quic = all-proxy' + Layer 1.5 UDP whitelist + UDP 443 REJECT-NO-DROP",
+            "prefer 'block-quic = always-allow' + Layer 1.5 UDP whitelist + UDP 443 REJECT-NO-DROP",
             eff_strict,
         )
     elif block_quic == "all-proxy":
-        if not has_qq_udp_whitelist:
-            report.info("block-quic = all-proxy set without explicit QQ/WeChat UDP whitelist")
-        if not has_udp443_reject:
+        if has_qq_udp_whitelist:
+            report.gate(
+                "[General] 'block-quic = all-proxy' injects a top-priority UDP 443 REJECT ahead of [Rule] on Shadowrocket, "
+                "preempting Layer 1.5 QQ/WeChat UDP 443 whitelist; use 'block-quic = always-allow' and let Layer 1.5 enforce UDP 443",
+                eff_strict,
+            )
+        elif not has_udp443_reject:
             report.gate("block-quic = all-proxy set, add Layer 1.5 UDP 443 REJECT-NO-DROP for direct HTTP/3", eff_strict)
-        report.info("Verify HTTP/3->TCP fallback on device when using block-quic = all-proxy")
+    elif block_quic in {"always-allow", "off", ""}:
+        if not has_udp443_reject:
+            report.gate(
+                "No QUIC (UDP 443) blocking configured in [General] or Layer 1.5 (TCP-over-TCP nodes such as VLESS/AnyTLS may stall)",
+                eff_strict,
+            )
+        elif not has_qq_udp_whitelist:
+            report.info("Layer 1.5 blocks UDP 443 without explicit QQ/WeChat UDP whitelist")
+    elif not has_udp443_reject:
+        report.gate(
+            f"Unrecognized [General] 'block-quic = {block_quic}' without Layer 1.5 UDP 443 REJECT-NO-DROP",
+            eff_strict,
+        )
 
     _check_tencent_udp_precedence(rule_texts, "PROTOCOL,UDP", report, eff_strict)
     if not any("PROTOCOL,UDP" in r and "DEST-PORT,8567" in r and "REJECT" in r for r in rule_texts):
@@ -1237,13 +1087,11 @@ def audit_shadowrocket(
     )
 
     min_l3_rejects = len(DOMESTIC_AD_SUFFIXES) + len(FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES)
-    if stats["non_scheme_b_rejects"] < min_l3_rejects:
+    if stats["l3_rejects"] < min_l3_rejects:
         report.gate(
-            f"Layer 3 domestic/telemetry REJECT count too low ({stats['non_scheme_b_rejects']} < {min_l3_rejects})",
+            f"Layer 3 domestic/telemetry REJECT count too low ({stats['l3_rejects']} < {min_l3_rejects})",
             eff_strict,
         )
-    if profile == "lite" and len(indexed_rules) > 10000:
-        report.gate(f"Lite profile has {len(indexed_rules)} rules (expected compact <10,000 rules)", eff_strict)
     if len(indexed_rules) > 60000:
         report.gate(
             f"Rule count ({len(indexed_rules)}) exceeds 60,000; beware iOS Packet Tunnel Jetsam memory constraints",
@@ -1266,7 +1114,7 @@ def audit_shadowrocket(
         report.info("[URL Rewrite] / [MITM] section for *.google.cn not present")
 
     report.info(
-        f"SR summary: {len(lines)} lines, {stats['total_rules']} rules, ads={stats['non_scheme_b_rejects']}, "
+        f"SR summary: {len(lines)} lines, {stats['total_rules']} rules, ads={stats['l3_rejects']}, "
         f"checkers={stats['checkers']}/{len(CHECKER_DOMAINS)}, dups={stats['duplicates']}, bad_ip={stats['bad_ip']}"
     )
     return report
@@ -1292,513 +1140,6 @@ def _check_layer3_exact_and_pcdn(
             "Layer 3.1 P2P/STUN noise reject missing rule(s): " + ", ".join(missing_pcdn),
             strict,
         )
-
-
-def _extract_yaml_top_blocks(lines: list[str]) -> dict[str, list[tuple[int, str]]]:
-    """Group top-level YAML sections without external dependencies."""
-    blocks: dict[str, list[tuple[int, str]]] = {}
-    current_key = ""
-    for idx, line in enumerate(lines, 1):
-        if idx == 1 and line.startswith("\ufeff"):
-            line = line.lstrip("\ufeff")
-        stripped = line.strip()
-        if not stripped or line.lstrip().startswith("#"):
-            if current_key:
-                blocks[current_key].append((idx, line))
-            continue
-        if not line[0].isspace() and stripped in {"---", "..."}:
-            current_key = ""
-            continue
-        if not line[0].isspace() and ":" in line:
-            key = _strip_yaml_quotes(line.split(":", 1)[0].strip())
-            current_key = key
-            blocks.setdefault(key, []).append((idx, line))
-        elif current_key:
-            blocks[current_key].append((idx, line))
-    return blocks
-
-
-def _split_inline_group_raw_items(tail: str) -> list[str]:
-    """Split a YAML flow sequence '[a, b, ...]' into raw scalar tokens respecting quotes."""
-    inner = tail.strip()
-    if inner.startswith("[") and inner.endswith("]"):
-        inner = inner[1:-1]
-    tokens: list[str] = []
-    cur: list[str] = []
-    in_single = False
-    in_double = False
-    escaped = False
-    for ch in inner:
-        if escaped:
-            cur.append(ch)
-            escaped = False
-            continue
-        if in_double and ch == "\\":
-            cur.append(ch)
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "," and not in_single and not in_double:
-            tok = "".join(cur).strip()
-            if tok:
-                tokens.append(tok)
-            cur = []
-            continue
-        cur.append(ch)
-    tok = "".join(cur).strip()
-    if tok:
-        tokens.append(tok)
-    return tokens
-
-
-def _split_inline_group_list(tail: str) -> list[str]:
-    return [_strip_yaml_quotes(tok) for tok in _split_inline_group_raw_items(tail)]
-
-
-def _parse_proxy_group_entries(group_lines: list[tuple[int, str]]) -> list[dict]:
-    """Parse YAML proxy-groups entries (both block and flow style) with structural metadata."""
-    entries: list[dict] = []
-    cur: dict | None = None
-    group_item_indent: int | None = None
-    proxies_indent: int | None = None
-    use_indent: int | None = None
-    multiline_flow_field: str | None = None
-    multiline_flow_buf: list[str] = []
-
-    def _finish_multiline_flow() -> None:
-        nonlocal multiline_flow_field, multiline_flow_buf
-        if cur is not None and multiline_flow_field is not None:
-            joined = " ".join(multiline_flow_buf)
-            raw_items = _split_inline_group_raw_items(joined)
-            if multiline_flow_field == "proxies":
-                cur["proxy_raws"] = raw_items
-                cur["proxies"] = [_strip_yaml_quotes(t) for t in raw_items]
-            elif multiline_flow_field == "use":
-                cur["use_providers"] = [_strip_yaml_quotes(t) for t in raw_items]
-        multiline_flow_field = None
-        multiline_flow_buf = []
-
-    def _apply_kv(entry: dict, key: str, val: str) -> None:
-        k = key.lower()
-        if k == "name":
-            entry["name"] = _strip_yaml_quotes(val)
-        elif k == "type":
-            entry["type"] = _strip_yaml_quotes(val).lower()
-        elif k == "url":
-            entry["url"] = _strip_yaml_quotes(val)
-        elif k == "interval":
-            m_int = re.match(r"^\d+", _strip_yaml_quotes(val))
-            if m_int:
-                entry["interval"] = int(m_int.group(0))
-        elif k == "lazy":
-            vlow = _strip_yaml_quotes(val).lower()
-            if vlow in {"true", "false"}:
-                entry["lazy"] = vlow == "true"
-        elif k in {"include-all", "include-all-proxies", "include-all-providers"}:
-            if _strip_yaml_quotes(val).lower() == "true":
-                entry["has_include_all"] = True
-        elif k == "use":
-            entry["has_use"] = True
-            if val.startswith("[") and _find_bracket_span(val, 0) is not None:
-                entry["use_providers"] = _split_inline_group_list(val)
-            elif val and not val.startswith("["):
-                entry["use_providers"] = [_strip_yaml_quotes(val)]
-
-    for ln, raw in group_lines[1:]:
-        clean = _strip_inline_comment(raw)
-        s = clean.strip()
-        if not s:
-            if cur is not None:
-                cur["lines"].append(raw)
-            continue
-        indent = len(clean) - len(clean.lstrip())
-
-        if multiline_flow_field is not None and cur is not None:
-            cur["lines"].append(raw)
-            multiline_flow_buf.append(s)
-            if _find_bracket_span(" ".join(multiline_flow_buf), 0) is not None:
-                _finish_multiline_flow()
-            continue
-
-        m_flow = _FLOW_GROUP_RE.match(s)
-        if m_flow and (group_item_indent is None or indent <= group_item_indent):
-            _finish_multiline_flow()
-            if group_item_indent is None:
-                group_item_indent = indent
-            entry: dict = {
-                "name": None,
-                "type": None,
-                "proxies": None,
-                "proxy_raws": None,
-                "url": None,
-                "interval": None,
-                "lazy": None,
-                "has_use": False,
-                "has_include_all": False,
-                "use_providers": [],
-                "is_flow": True,
-                "line": ln,
-                "lines": [raw],
-            }
-            for key, val in _iter_flow_kvs(m_flow.group("body")):
-                if key.lower() == "proxies" and val.startswith("["):
-                    raw_items = _split_inline_group_raw_items(val)
-                    entry["proxy_raws"] = raw_items
-                    entry["proxies"] = [_strip_yaml_quotes(t) for t in raw_items]
-                else:
-                    _apply_kv(entry, key, val)
-            if entry["name"]:
-                entries.append(entry)
-            cur, proxies_indent, use_indent = None, None, None
-            continue
-
-        m_bare_dash = re.match(r"^-(?:\s+&[A-Za-z0-9_.-]+)?\s*$", s)
-        m_new = re.match(r"^-\s+(?:&[A-Za-z0-9_.-]+\s+)?([A-Za-z0-9_.-]+)\s*:\s*(.*)$", s)
-        if (m_bare_dash or m_new) and (group_item_indent is None or indent <= group_item_indent):
-            _finish_multiline_flow()
-            if group_item_indent is None:
-                group_item_indent = indent
-            cur = {
-                "name": None,
-                "type": None,
-                "proxies": None,
-                "proxy_raws": None,
-                "url": None,
-                "interval": None,
-                "lazy": None,
-                "has_use": False,
-                "has_include_all": False,
-                "use_providers": [],
-                "is_flow": False,
-                "line": ln,
-                "lines": [raw],
-            }
-            entries.append(cur)
-            proxies_indent = None
-            use_indent = None
-            if m_new:
-                k0, v0 = m_new.group(1), m_new.group(2).strip()
-                if k0.lower() == "proxies":
-                    if v0.startswith("["):
-                        if _find_bracket_span(v0, 0) is not None:
-                            raw_items = _split_inline_group_raw_items(v0)
-                            cur["proxy_raws"] = raw_items
-                            cur["proxies"] = [_strip_yaml_quotes(t) for t in raw_items]
-                        else:
-                            multiline_flow_field = "proxies"
-                            multiline_flow_buf = [v0]
-                    else:
-                        cur["proxy_raws"] = []
-                        cur["proxies"] = []
-                        proxies_indent = indent
-                elif k0.lower() == "use":
-                    cur["has_use"] = True
-                    if v0.startswith("["):
-                        if _find_bracket_span(v0, 0) is not None:
-                            cur["use_providers"] = _split_inline_group_list(v0)
-                        else:
-                            multiline_flow_field = "use"
-                            multiline_flow_buf = [v0]
-                    elif v0:
-                        cur["use_providers"] = [_strip_yaml_quotes(v0)]
-                    else:
-                        use_indent = indent
-                else:
-                    _apply_kv(cur, k0, v0)
-            continue
-
-        if cur is None:
-            continue
-        cur["lines"].append(raw)
-
-        if proxies_indent is not None and indent >= proxies_indent and s.startswith("-"):
-            raw_tok = s[1:].strip()
-            cur["proxy_raws"].append(raw_tok)
-            cur["proxies"].append(_strip_yaml_quotes(raw_tok))
-            continue
-
-        if use_indent is not None and indent >= use_indent and s.startswith("-"):
-            tok = _strip_yaml_quotes(s[1:].strip())
-            if tok:
-                cur["use_providers"].append(tok)
-            continue
-
-        m_kv = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$", s)
-        if m_kv:
-            key = m_kv.group(1).strip()
-            val = m_kv.group(2).strip()
-            proxies_indent = None
-            use_indent = None
-            if key.lower() == "proxies":
-                if val.startswith("["):
-                    if _find_bracket_span(val, 0) is not None:
-                        raw_items = _split_inline_group_raw_items(val)
-                        cur["proxy_raws"] = raw_items
-                        cur["proxies"] = [_strip_yaml_quotes(t) for t in raw_items]
-                    else:
-                        multiline_flow_field = "proxies"
-                        multiline_flow_buf = [val]
-                else:
-                    cur["proxy_raws"] = []
-                    cur["proxies"] = []
-                    proxies_indent = indent
-            elif key.lower() == "use":
-                cur["has_use"] = True
-                if val.startswith("["):
-                    if _find_bracket_span(val, 0) is not None:
-                        cur["use_providers"] = _split_inline_group_list(val)
-                    else:
-                        multiline_flow_field = "use"
-                        multiline_flow_buf = [val]
-                elif val:
-                    cur["use_providers"] = [_strip_yaml_quotes(val)]
-                else:
-                    use_indent = indent
-            else:
-                _apply_kv(cur, key, val)
-
-    _finish_multiline_flow()
-    return [e for e in entries if e["name"]]
-
-
-def _parse_proxy_provider_entries(provider_lines: list[tuple[int, str]]) -> dict[str, dict]:
-    """Parse declared entries inside a YAML `proxy-providers:` block including health-check metadata."""
-    providers_map: dict[str, dict] = {}
-    prov_indent = -1
-    cur_name = ""
-    in_hc = False
-    hc_indent = -1
-    for ln, raw in provider_lines[1:]:
-        clean = _strip_inline_comment(raw)
-        s = clean.strip()
-        if not s:
-            continue
-        indent = len(clean) - len(clean.lstrip())
-        if prov_indent == -1:
-            prov_indent = indent
-        if indent <= prov_indent:
-            in_hc = False
-            cur_name = ""
-            m_flow = re.match(r"""^(['"]?)([^:'"]+)\1\s*:\s*(?:&[A-Za-z0-9_.-]+\s+)?\{(.*)\}\s*$""", s)
-            if m_flow:
-                pname = m_flow.group(2).strip()
-                info = {
-                    "name": pname,
-                    "line": ln,
-                    "proxy": None,
-                    "hc_enable": None,
-                    "hc_url": None,
-                    "hc_interval": None,
-                    "hc_lazy": None,
-                }
-                for k, v in _iter_flow_kvs(m_flow.group(3)):
-                    kl = k.lower()
-                    if kl == "proxy":
-                        info["proxy"] = _strip_yaml_quotes(v)
-                    elif kl == "health-check" and v.startswith("{") and v.endswith("}"):
-                        for hk, hv in _iter_flow_kvs(v[1:-1]):
-                            hkl = hk.lower()
-                            hvv = _strip_yaml_quotes(hv)
-                            if hkl == "enable":
-                                info["hc_enable"] = hvv.lower() == "true"
-                            elif hkl == "url":
-                                info["hc_url"] = hvv
-                            elif hkl == "interval":
-                                m_i = re.match(r"^\d+", hvv)
-                                if m_i:
-                                    info["hc_interval"] = int(m_i.group(0))
-                            elif hkl == "lazy":
-                                info["hc_lazy"] = hvv.lower() == "true"
-                providers_map[pname] = info
-                continue
-            m_head = re.match(r"""^(['"]?)([^:'"]+)\1\s*:\s*(?:&[A-Za-z0-9_.-]+)?\s*$""", s)
-            if m_head:
-                pname = m_head.group(2).strip()
-                cur_name = pname
-                providers_map[pname] = {
-                    "name": pname,
-                    "line": ln,
-                    "proxy": None,
-                    "hc_enable": None,
-                    "hc_url": None,
-                    "hc_interval": None,
-                    "hc_lazy": None,
-                }
-            continue
-        if not cur_name:
-            continue
-        info = providers_map[cur_name]
-        if in_hc and indent <= hc_indent:
-            in_hc = False
-        m_kv = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$", s)
-        if not m_kv:
-            continue
-        k = m_kv.group(1).lower()
-        v = m_kv.group(2).strip()
-        if not in_hc:
-            if k == "proxy" and v:
-                info["proxy"] = _strip_yaml_quotes(v)
-            elif k == "health-check":
-                if v.startswith("{") and v.endswith("}"):
-                    for hk, hv in _iter_flow_kvs(v[1:-1]):
-                        hkl = hk.lower()
-                        hvv = _strip_yaml_quotes(hv)
-                        if hkl == "enable":
-                            info["hc_enable"] = hvv.lower() == "true"
-                        elif hkl == "url":
-                            info["hc_url"] = hvv
-                        elif hkl == "interval":
-                            m_i = re.match(r"^\d+", hvv)
-                            if m_i:
-                                info["hc_interval"] = int(m_i.group(0))
-                        elif hkl == "lazy":
-                            info["hc_lazy"] = hvv.lower() == "true"
-                else:
-                    in_hc = True
-                    hc_indent = indent
-        else:
-            vv = _strip_yaml_quotes(v)
-            if k == "enable":
-                info["hc_enable"] = vv.lower() == "true"
-            elif k == "url":
-                info["hc_url"] = vv
-            elif k == "interval":
-                m_i = re.match(r"^\d+", vv)
-                if m_i:
-                    info["hc_interval"] = int(m_i.group(0))
-            elif k == "lazy":
-                info["hc_lazy"] = vv.lower() == "true"
-    return providers_map
-
-
-def _extract_proxy_provider_names(provider_lines: list[tuple[int, str]]) -> set[str]:
-    """Extract declared top-level provider names inside a YAML `proxy-providers:` block."""
-    return set(_parse_proxy_provider_entries(provider_lines).keys())
-
-
-def _extract_proxy_entries(proxy_lines: list[tuple[int, str]]) -> list[dict]:
-    """Parse YAML proxies entries (both block and flow style) with metadata for audit and hardening."""
-    entries: list[dict] = []
-    cur: dict | None = None
-    item_indent: int | None = None
-
-    for ln, raw in proxy_lines[1:]:
-        clean = _strip_inline_comment(raw)
-        s = clean.strip()
-        if not s:
-            if cur is not None:
-                cur["lines"].append(raw)
-            continue
-        indent = len(clean) - len(clean.lstrip())
-
-        m_flow = _FLOW_GROUP_RE.match(s)
-        if m_flow and (item_indent is None or indent <= item_indent):
-            if item_indent is None:
-                item_indent = indent
-            entry: dict = {
-                "name": None,
-                "type": None,
-                "server": None,
-                "packet_encoding": None,
-                "dialer_proxy": None,
-                "is_flow": True,
-                "line": ln,
-                "item_indent": indent,
-                "key_indent": indent + 2,
-                "type_line_idx": None,
-                "packet_encoding_line_idx": None,
-                "lines": [raw],
-            }
-            for k_raw, v_raw in _iter_flow_kvs(m_flow.group("body")):
-                k = k_raw.strip().lower()
-                v = _strip_yaml_quotes(v_raw.strip())
-                if k == "name":
-                    entry["name"] = v
-                elif k == "type":
-                    entry["type"] = v.lower()
-                elif k == "server":
-                    entry["server"] = v
-                elif k == "packet-encoding":
-                    entry["packet_encoding"] = v.lower()
-                elif k == "dialer-proxy":
-                    entry["dialer_proxy"] = v
-            entries.append(entry)
-            cur = None
-            continue
-
-        m_bare_dash = re.match(r"^-(?:\s+&[A-Za-z0-9_.-]+)?\s*$", s)
-        m_new = re.match(r"^-\s+(?:&[A-Za-z0-9_.-]+\s+)?([A-Za-z0-9_.-]+)\s*:\s*(.*)$", s)
-        if (m_bare_dash or m_new) and (item_indent is None or indent <= item_indent):
-            if item_indent is None:
-                item_indent = indent
-            cur = {
-                "name": None,
-                "type": None,
-                "server": None,
-                "packet_encoding": None,
-                "dialer_proxy": None,
-                "is_flow": False,
-                "line": ln,
-                "item_indent": indent,
-                "key_indent": None,
-                "type_line_idx": None,
-                "packet_encoding_line_idx": None,
-                "lines": [raw],
-            }
-            entries.append(cur)
-            if m_new:
-                k0, v0 = m_new.group(1).lower(), _strip_yaml_quotes(m_new.group(2).strip())
-                if k0 == "name":
-                    cur["name"] = v0
-                elif k0 == "type":
-                    cur["type"] = v0.lower()
-                    cur["type_line_idx"] = 0
-                elif k0 == "server":
-                    cur["server"] = v0
-                elif k0 == "packet-encoding":
-                    cur["packet_encoding"] = v0.lower()
-                    cur["packet_encoding_line_idx"] = 0
-                elif k0 == "dialer-proxy":
-                    cur["dialer_proxy"] = v0
-            continue
-
-        if cur is None:
-            continue
-        cur["lines"].append(raw)
-        if indent > cur["item_indent"]:
-            # Only top-level fields inside the proxy item matter; track shallowest child indent
-            if cur["key_indent"] is None or indent < cur["key_indent"]:
-                if re.match(r"^[A-Za-z0-9_.-]+\s*:", s):
-                    cur["key_indent"] = indent
-            if indent == cur["key_indent"]:
-                m_kv = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$", s)
-                if m_kv:
-                    k, v = m_kv.group(1).lower(), _strip_yaml_quotes(m_kv.group(2).strip())
-                    if k == "name":
-                        cur["name"] = v
-                    elif k == "type":
-                        cur["type"] = v.lower()
-                        cur["type_line_idx"] = len(cur["lines"]) - 1
-                    elif k == "server":
-                        cur["server"] = v
-                    elif k == "packet-encoding":
-                        cur["packet_encoding"] = v.lower()
-                        cur["packet_encoding_line_idx"] = len(cur["lines"]) - 1
-                    elif k == "dialer-proxy":
-                        cur["dialer_proxy"] = v
-
-    for e in entries:
-        if e["key_indent"] is None:
-            e["key_indent"] = e["item_indent"] + 2
-    return entries
-
-
-def _extract_proxy_group_names(group_lines: list[tuple[int, str]]) -> set[str]:
-    """Extract declared proxy-group names from YAML block (supporting quotes and Unicode escapes)."""
-    return {e["name"] for e in _parse_proxy_group_entries(group_lines) if e["name"]}
 
 
 def audit_flclash(
@@ -1830,13 +1171,13 @@ def audit_flclash(
             report.error(f"YAML syntax error: {exc}")
 
     lines = text.splitlines()
-    blocks = _extract_yaml_top_blocks(lines)
+    blocks = extract_yaml_top_blocks(lines)
 
     # Detect unresolved YAML aliases (*alias whose &alias anchor was stripped or never defined)
     defined_anchors: set[str] = set()
     used_aliases: list[tuple[int, str]] = []
     for ln_idx, raw_line in enumerate(lines, 1):
-        code_part = _strip_inline_comment(raw_line)
+        code_part = strip_inline_comment(raw_line)
         if not code_part.strip():
             continue
         for m_anc in re.finditer(r"(?:^|[\s:,\[\{])&([A-Za-z0-9_.-]+)", code_part):
@@ -1858,7 +1199,7 @@ def audit_flclash(
     for _, raw in [b[0] for b in blocks.values() if b]:
         if not raw[0].isspace() and ":" in raw:
             k, v = raw.split(":", 1)
-            val = _strip_inline_comment(v).strip()
+            val = strip_inline_comment(v).strip()
             if val:
                 top_scalars[k.strip()] = val
 
@@ -1872,7 +1213,7 @@ def audit_flclash(
         report.gate("Top-level 'keep-alive-idle: 600' is recommended to reduce reconnect handshakes", strict)
 
     profile_lines = blocks.get("profile", [])
-    profile_text = "\n".join(_strip_inline_comment(l) for _, l in profile_lines)
+    profile_text = "\n".join(strip_inline_comment(l) for _, l in profile_lines)
     if not profile_lines or not re.search(r"(?:^|\s|,)store-selected\s*:\s*true\b", profile_text, re.M):
         report.gate(
             "Top-level 'profile.store-selected: true' is missing (selected group/node state is lost on restart)",
@@ -1886,7 +1227,7 @@ def audit_flclash(
 
     # DNS block checks
     dns_lines = blocks.get("dns", [])
-    dns_text = "\n".join(_strip_inline_comment(l) for _, l in dns_lines)
+    dns_text = "\n".join(strip_inline_comment(l) for _, l in dns_lines)
     if not dns_lines or not re.search(r"^\s+enable:\s*true\b", dns_text, re.M):
         report.error("dns.enable is missing or not set to true")
     if not re.search(r"^\s+ipv6:\s*false\b", dns_text, re.M):
@@ -1899,7 +1240,7 @@ def audit_flclash(
     fif_indent = -1
     fake_ip_filter_entries: set[str] = set()
     for _, raw in dns_lines:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         stripped = clean.strip()
         if not stripped:
             continue
@@ -1907,7 +1248,7 @@ def audit_flclash(
         if stripped.startswith("fake-ip-filter:"):
             rhs = stripped.split(":", 1)[1].strip()
             if rhs.startswith("[") and rhs.endswith("]"):
-                for item in _split_inline_group_list(rhs):
+                for item in split_inline_group_list(rhs):
                     fake_ip_filter_entries.add(item.lower())
                 in_fif = False
             else:
@@ -1918,7 +1259,7 @@ def audit_flclash(
             if indent <= fif_indent:
                 in_fif = False
             elif stripped.startswith("-"):
-                val = _strip_yaml_quotes(stripped[1:].strip()).lower()
+                val = strip_yaml_quotes(stripped[1:].strip()).lower()
                 if val:
                     fake_ip_filter_entries.add(val)
 
@@ -1934,7 +1275,7 @@ def audit_flclash(
     ns_indent = -1
     ns_entries: list[tuple[int, str]] = []
     for ln, raw in dns_lines:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         stripped = clean.strip()
         if not stripped:
             continue
@@ -1942,7 +1283,7 @@ def audit_flclash(
         if stripped.startswith("nameserver:"):
             rhs = stripped.split(":", 1)[1].strip()
             if rhs.startswith("[") and rhs.endswith("]"):
-                for item in _split_inline_group_list(rhs):
+                for item in split_inline_group_list(rhs):
                     ns_entries.append((ln, item))
                 in_nameserver = False
             else:
@@ -1953,7 +1294,7 @@ def audit_flclash(
             if indent <= ns_indent:
                 in_nameserver = False
             elif stripped.startswith("-"):
-                val = _strip_yaml_quotes(stripped[1:].strip())
+                val = strip_yaml_quotes(stripped[1:].strip())
                 if val:
                     ns_entries.append((ln, val))
     if not ns_entries:
@@ -1976,7 +1317,7 @@ def audit_flclash(
 
     # Sniffer checks
     sniffer_lines = blocks.get("sniffer", [])
-    sniffer_text = "\n".join(_strip_inline_comment(l) for _, l in sniffer_lines)
+    sniffer_text = "\n".join(strip_inline_comment(l) for _, l in sniffer_lines)
     if not sniffer_lines or not re.search(r"^\s+enable:\s*true\b", sniffer_text, re.M):
         report.error("sniffer.enable is missing or not set to true")
     if not re.search(r"^\s+force-dns-mapping:\s*true\b", sniffer_text, re.M):
@@ -1984,7 +1325,7 @@ def audit_flclash(
     if not re.search(r"^\s+parse-pure-ip:\s*true\b", sniffer_text, re.M):
         report.gate("sniffer.parse-pure-ip: true is missing", strict)
     for ln, raw in sniffer_lines:
-        if "Mijia Cloud" in _strip_inline_comment(raw):
+        if "Mijia Cloud" in strip_inline_comment(raw):
             report.error(f"Line {ln}: invalid sniffer.skip-domain 'Mijia Cloud'; use '+.mijia.cloud'")
     for required_skip, reason in (
         ("data.bilibili.com", "risk of SNI rewrite to dataflow.biliapi.com"),
@@ -1999,7 +1340,7 @@ def audit_flclash(
     dns_def_indent = -1
     default_ns_entries: list[tuple[int, str]] = []
     for ln, raw in dns_lines:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         stripped = clean.strip()
         if not stripped:
             continue
@@ -2007,7 +1348,7 @@ def audit_flclash(
         if stripped.startswith("default-nameserver:"):
             rhs = stripped.split(":", 1)[1].strip()
             if rhs.startswith("[") and rhs.endswith("]"):
-                for item in _split_inline_group_list(rhs):
+                for item in split_inline_group_list(rhs):
                     default_ns_entries.append((ln, item))
                 in_default_ns = False
             else:
@@ -2018,7 +1359,7 @@ def audit_flclash(
             if indent <= dns_def_indent:
                 in_default_ns = False
             elif stripped.startswith("-"):
-                val = _strip_yaml_quotes(stripped[1:].strip())
+                val = strip_yaml_quotes(stripped[1:].strip())
                 if val:
                     default_ns_entries.append((ln, val))
 
@@ -2051,7 +1392,7 @@ def audit_flclash(
     pns_indent = -1
     pns_entries: list[tuple[int, str]] = []
     for ln, raw in dns_lines:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         stripped = clean.strip()
         if not stripped:
             continue
@@ -2059,7 +1400,7 @@ def audit_flclash(
         if stripped.startswith("proxy-server-nameserver:"):
             rhs = stripped.split(":", 1)[1].strip()
             if rhs.startswith("[") and rhs.endswith("]"):
-                for item in _split_inline_group_list(rhs):
+                for item in split_inline_group_list(rhs):
                     pns_entries.append((ln, item.lower()))
                 in_pns = False
             else:
@@ -2070,7 +1411,7 @@ def audit_flclash(
             if indent <= pns_indent:
                 in_pns = False
             elif stripped.startswith("-"):
-                val = _strip_yaml_quotes(stripped[1:].strip()).lower()
+                val = strip_yaml_quotes(stripped[1:].strip()).lower()
                 if val:
                     pns_entries.append((ln, val))
 
@@ -2110,7 +1451,7 @@ def audit_flclash(
     in_payload = False
     payload_indent = -1
     for ln, raw in blocks.get("rule-providers", [])[1:]:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         if not clean.strip():
             continue
         indent = len(clean) - len(clean.lstrip())
@@ -2130,7 +1471,7 @@ def audit_flclash(
             continue
         if s.endswith(":") and not s.startswith(("behavior:", "type:", "payload:", "format:", "interval:", "url:", "path:")) and (prov_indent == -1 or indent <= prov_indent):
             prov_indent = indent
-            current_prov = _strip_yaml_quotes(s[:-1].strip())
+            current_prov = strip_yaml_quotes(s[:-1].strip())
             providers.setdefault(current_prov, "")
             in_payload = False
         elif current_prov:
@@ -2145,14 +1486,14 @@ def audit_flclash(
                 items = provider_payloads.setdefault(current_prov, [])
                 if rhs.startswith("[") and rhs.endswith("]"):
                     for tok in rhs[1:-1].split(","):
-                        tok_clean = _strip_yaml_quotes(tok.strip()).lower()
+                        tok_clean = strip_yaml_quotes(tok.strip()).lower()
                         if tok_clean:
                             items.append(tok_clean)
                 else:
                     in_payload = True
                     payload_indent = indent
             elif in_payload and s.startswith("-"):
-                item = _strip_yaml_quotes(s[1:].strip()).lower()
+                item = strip_yaml_quotes(s[1:].strip()).lower()
                 if item:
                     provider_payloads.setdefault(current_prov, []).append(item)
 
@@ -2203,7 +1544,7 @@ def audit_flclash(
     ns_policy_indent = -1
     current_ns_key = ""
     for _, raw in dns_lines:
-        clean = _strip_inline_comment(raw)
+        clean = strip_inline_comment(raw)
         stripped = clean.strip()
         if not stripped:
             continue
@@ -2221,7 +1562,7 @@ def audit_flclash(
             if stripped.startswith("-"):
                 if current_ns_key:
                     ns_policy.setdefault(current_ns_key, []).append(
-                        _strip_yaml_quotes(stripped[1:].strip())
+                        strip_yaml_quotes(stripped[1:].strip())
                     )
             else:
                 m_pol = re.match(r"""^(['"]?)(.+?)\1\s*:\s*(.*)$""", stripped)
@@ -2231,9 +1572,9 @@ def audit_flclash(
                     vals = ns_policy.setdefault(current_ns_key, [])
                     if rhs:
                         if rhs.startswith("[") and rhs.endswith("]"):
-                            vals.extend(_split_inline_group_list(rhs))
+                            vals.extend(split_inline_group_list(rhs))
                         else:
-                            vals.append(_strip_yaml_quotes(rhs))
+                            vals.append(strip_yaml_quotes(rhs))
 
     ms_vals = ns_policy.get("+.microsoft.com") or ns_policy.get("microsoft.com")
     if ms_vals and all("#" not in v for v in ms_vals):
@@ -2323,7 +1664,7 @@ def audit_flclash(
                 strict,
             )
 
-    for px in _extract_proxy_entries(blocks.get("proxies", [])):
+    for px in extract_proxy_entries(blocks.get("proxies", [])):
         if px["type"] == "vless" and px["packet_encoding"] != "xudp":
             report.gate(
                 f"Line {px['line']}: VLESS proxy '{px['name'] or 'unnamed'}' lacks 'packet-encoding: xudp'",
@@ -2332,7 +1673,7 @@ def audit_flclash(
 
     # Verify DNS rule-set references ONLY use behavior: domain
     for ln, raw in dns_lines:
-        clean_dns = _strip_inline_comment(raw)
+        clean_dns = strip_inline_comment(raw)
         for m in re.finditer(r"rule-set:([A-Za-z0-9_.-]+)", clean_dns):
             rname = m.group(1)
             beh = providers.get(rname)
@@ -2349,9 +1690,9 @@ def audit_flclash(
 
     # Extract declared proxy-groups & proxy-providers and verify hardening + references
     group_block = blocks.get("proxy-groups", [])
-    group_entries = _parse_proxy_group_entries(group_block)
+    group_entries = parse_proxy_group_entries(group_block)
     defined_groups = {g["name"] for g in group_entries}
-    proxy_provider_entries = _parse_proxy_provider_entries(blocks.get("proxy-providers", []))
+    proxy_provider_entries = parse_proxy_provider_entries(blocks.get("proxy-providers", []))
     defined_proxy_providers = set(proxy_provider_entries.keys())
     if not defined_groups:
         report.gate("proxy-groups section is missing or declares 0 groups", strict)
@@ -2440,7 +1781,7 @@ def audit_flclash(
         if not s or s.startswith("#"):
             continue
         if s.startswith("-"):
-            item = _strip_yaml_quotes(_strip_inline_comment(s[1:].strip()))
+            item = strip_yaml_quotes(strip_inline_comment(s[1:].strip()))
             if item:
                 indexed_rules.append((ln, item))
 
@@ -2546,9 +1887,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["sr", "flclash"], required=True, help="Target config format")
     parser.add_argument(
         "--profile",
-        choices=["generic", "lite", "full"],
+        choices=["generic", "full"],
         default="generic",
-        help="SR output profile (enables stricter curated rule checks for lite/full)",
+        help="SR output profile (enables stricter curated rule checks for full)",
     )
     parser.add_argument(
         "--apple",

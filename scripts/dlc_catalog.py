@@ -102,14 +102,14 @@ def fetch_dlc_plain(
 ) -> pathlib.Path:
     """Download official `dlc.dat_plain.yml` and verify its SHA-256 checksum."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "subscription-hardener/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "subscription-hardener/2.1"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()
     if len(data) < 100_000 or b"lists:\n" not in data[:128]:
         raise ValueError(f"Downloaded dlc.dat_plain.yml looks invalid ({len(data)} bytes)")
 
     if sha_url:
-        sha_req = urllib.request.Request(sha_url, headers={"User-Agent": "subscription-hardener/2.0"})
+        sha_req = urllib.request.Request(sha_url, headers={"User-Agent": "subscription-hardener/2.1"})
         with urllib.request.urlopen(sha_req, timeout=30) as resp:
             sha_text = resp.read().decode("utf-8", errors="replace").strip()
         expected_hex = sha_text.split()[0].lower() if sha_text else ""

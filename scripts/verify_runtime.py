@@ -6,7 +6,7 @@ Applies lessons from earlier runtime testing safely:
 2. Can pre-download geoip.metadb and ASN.mmdb WHILE proxy is active (--prepare-env).
 3. Disables ONLY tun.enable inside the 'tun:' block (never touches dns.enable or sniffer.enable).
 4. Waits for all rule-providers to finish parsing (ruleCount > 0), then runs CONNECT probes
-   for --expect-proxy, --expect-direct, and --expect-reject targets (Scheme B defaults included).
+   for --expect-proxy, --expect-direct, and --expect-reject targets (5-vendor telemetry defaults included).
 
 Requires a Mihomo binary (mihomo / mihomo.exe) and is specifically for FlClash/Mihomo YAML.
 Shadowrocket iOS configs are verified via audit_subscription.py + on-device SR testing.
@@ -28,151 +28,154 @@ import time
 import urllib.parse
 import urllib.request
 
-DEFAULT_PROXY_PROBES = (
-    "chatgpt.com",
-    "api.openai.com",
-    "claude.ai",
-    "gemini.google.com",
-    "antigravity.google",
-    "aistudio.google.com",
-    "generativelanguage.googleapis.com",
-    "www.google.com",
-    "www.gstatic.com",
-    "lh3.googleusercontent.com",
-    "muse.ai",
-    "www.meta.ai",
-    "grok.com",
-    "copilot.microsoft.com",
-    "perplexity.ai",
-    "groq.com",
-    "midjourney.com",
-    "cursor.com",
-    "hatch.metaaivm.com",
-    "kimi.ai",
-    "moonshot.ai",
-    "minimax.io",
-    "zoom.us",
-    "www.ieee.org",
-    "www.alibabacloud.com",
-    "api.binance.com",
-    "www.okx.com",
-    "www.oklink.com",
-    "1ms.dog",
-    "ipqs.com",
-    "api.ipquery.io",
-    "ipinfo.io",
-    "iplocate.io",
-    "p19-oec-general.ttcdn-us.com",
-    "tv.apple.com",
-    "video-stats.video.google.com",
-    "graph.instagram.com",
-    "doubleclick.net",
-    "googlesyndication.com",
-    "adservice.google.com",
-    "pagead.l.google.com",
-    "ogads-pa.clients6.google.com",
-    "copilot-telemetry-service.githubusercontent.com",
-    "byteoversea.com",
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import rule_catalog as rc  # noqa: E402
+from yaml_utils import strip_comments_and_quotes, yaml_section_has_enable_true  # noqa: E402
+
+_yaml_section_has_enable_true = yaml_section_has_enable_true
+
+DEFAULT_PROXY_PROBES = tuple(
+    dict.fromkeys(
+        (
+            "chatgpt.com",
+            "api.openai.com",
+            "claude.ai",
+            "gemini.google.com",
+            "antigravity.google",
+            "aistudio.google.com",
+            "generativelanguage.googleapis.com",
+            "www.google.com",
+            "www.gstatic.com",
+            "lh3.googleusercontent.com",
+            "muse.ai",
+            "www.meta.ai",
+            "grok.com",
+            "copilot.microsoft.com",
+            "perplexity.ai",
+            "groq.com",
+            "midjourney.com",
+            "cursor.com",
+            "hatch.metaaivm.com",
+            "kimi.ai",
+            "moonshot.ai",
+            "minimax.io",
+            "zoom.us",
+            "www.ieee.org",
+            "www.alibabacloud.com",
+            "api.binance.com",
+            "www.okx.com",
+            "www.oklink.com",
+            rc.CHECKER_DOMAINS[0],  # 1ms.dog
+            rc.CHECKER_DOMAINS[1],  # ipqs.com
+            "api.ipquery.io",
+            rc.CHECKER_DOMAINS[4],  # ipinfo.io
+            rc.CHECKER_DOMAINS[3],  # iplocate.io
+            "p19-oec-general.ttcdn-us.com",
+            "tv.apple.com",
+            *rc.GOOGLE_EXEMPT_DOMAINS,
+            rc.LAYER3_AD_EXEMPT_DOMAINS[0],  # graph.instagram.com
+            *(
+                d
+                for d in rc.OVERSEAS_ADS_NON_REJECT_AUDIT
+                if d
+                in {
+                    "doubleclick.net",
+                    "googlesyndication.com",
+                    "adservice.google.com",
+                    "pagead.l.google.com",
+                    "ogads-pa.clients6.google.com",
+                    "copilot-telemetry-service.githubusercontent.com",
+                    "byteoversea.com",
+                }
+            ),
+        )
+    )
 )
-DEFAULT_DIRECT_PROBES = (
-    "baidu.com",
-    "www.taobao.com",
-    "cn.bing.com",
-    "www.microsoft.com",
-    "ctldl.windowsupdate.com",
-    "update.microsoft.com",
-    "www.office.com",
-    "login.live.com",
-    "www.msftconnecttest.com",
-    "www.msftncsi.com",
-    "aweme.snssdk.com",
-    "data.bilibili.com",
-    "httpdns.bilivideo.com",
-    "dns.weixin.qq.com.cn",
-    "www.amazon.cn",
-    "amazonaws.cn",
-    "yuque.com",
-    "www.coolapk.com",
-    "www.bbdc.cn",
-    "bubei.com.cn",
-    "deepseek.com",
-    "doubao.com",
-    "kimi.com",
-    "moonshot.cn",
-    "www.minimaxi.com",
-    "qwen.ai",
-    "yiyan.baidu.com",
-    "api.mijia.tech",
-    "fp-it.fengkongcloud.com",
-    "api-verify.dutils.com",
-    "api.open.weshineapp.com",
-    "123clouddrive.net",
-    "qnqcdn.net",
+DEFAULT_DIRECT_PROBES = tuple(
+    dict.fromkeys(
+        (
+            "baidu.com",
+            "www.taobao.com",
+            *rc.MS_61_DIRECT,
+            "www.microsoft.com",
+            "ctldl.windowsupdate.com",
+            "update.microsoft.com",
+            "www.office.com",
+            "login.live.com",
+            *(f"www.{suf}" for suf in rc.FLCLASH_NCSI_DIRECT_SUFFIXES),
+            "aweme.snssdk.com",
+            "data.bilibili.com",
+            "httpdns.bilivideo.com",
+            "dns.weixin.qq.com.cn",
+            "www.amazon.cn",
+            "amazonaws.cn",
+            *rc.CN_DOMESTIC_DEV_EXTRA,
+            "www.coolapk.com",
+            "www.bbdc.cn",
+            "bubei.com.cn",
+            "deepseek.com",
+            "doubao.com",
+            "kimi.com",
+            "moonshot.cn",
+            "www.minimaxi.com",
+            "qwen.ai",
+            "yiyan.baidu.com",
+            "api.mijia.tech",
+            "fp-it.fengkongcloud.com",
+            "api-verify.dutils.com",
+            "api.open.weshineapp.com",
+            "123clouddrive.net",
+            "qnqcdn.net",
+            rc.LAYER3_AD_EXEMPT_DOMAINS[6],  # i.snssdk.com
+            "tjdl02.ankltoken.com",
+            "3026312760.qrstuvwxyzab.com",
+            "lf26-stark-cdn.bdgp.cc",
+            "orzonera.yingt.fun",
+        )
+    )
 )
-DEFAULT_REJECT_PROBES = (
-    "firebaselogging-pa.googleapis.com",
-    "crashlyticsreports-pa.googleapis.com",
-    "clientmetrics-pa.googleapis.com",
-    "proxy-safebrowsing.googleapis.com",
-    "app-measurement.com",
-    "ep2.facebook.com",
-    "pixel.facebook.com",
-    "an.facebook.com",
-    "analytics.tiktok.com",
-    "ads-api.tiktok.com",
-    "ads-sg.tiktok.com",
-    "business-api.tiktok.com",
-    "pangleglobal.com",
-    "pangle.io",
-    "pangle.com",
-    "tiktokpangle-cdn-us.com",
-    "o1158394.ingest.us.sentry.io",
-    "o1158394.ingest.sentry.io",
-    "http-intake.logs.us5.datadoghq.com",
-    "browser-intake-us5.datadoghq.com",
-    "api.honeycomb.io",
-    "cdn.usefathom.com",
-    "o33249.ingest.sentry.io",
-    "o33249.ingest.us.sentry.io",
-    "browser-intake-datadoghq.com",
-    "bzr.openai.com",
-    "openai.qualtrics.com",
-    "api.segment.io",
-    "cdn.segment.com",
-    "miaozhen.com",
-    "googlesyndication-cn.com",
-    "ipv6.msftconnecttest.com",
-    "sdk.e.qq.com",
-    "ios.bugly.qq.com",
-    "stun.chat.bilibili.com",
-    "oslogs.umeng.com",
-    "vc-brain-lf.ndcpp.com",
-    "status-ipv6.jpush.cn",
-    "api-c.dutils.com",
-    "cnlogs.umengcloud.com",
-    "dvzqy5r8qco96.v1d.pkoplink.com",
-    "api-access.pangolin-sdk-toutiao.com",
-    "csjplatform.com",
-    "tjdl02.ankltoken.com",
-    "orzonera.yingt.fun",
-    "applog.zijieapi.com",
-    "log.snssdk.com",
-    "apmplus.volces.com",
-    "unitelogreport.reader.qq.com",
-    "dw-online.ksosoft.com",
-    "shuc-android.ksord.com",
-    "pre-api.miui.security.xiaomi.com",
-    "collect.wpsmail.net",
+DEFAULT_REJECT_PROBES = tuple(
+    dict.fromkeys(
+        (
+            *rc.GOOGLE_PRE_L2_REJECT_DOMAINS,
+            rc.FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES[0],  # app-measurement.com
+            *rc.META_PRE_L2_REJECT_DOMAINS,
+            *rc.LAYER3_TELEMETRY_REJECT_DOMAINS[:4],
+            *rc.FIVE_VENDOR_TELEMETRY_REJECT_SUFFIXES[1:5],
+            *rc.LAYER3_TELEMETRY_REJECT_DOMAINS[4:],
+            *rc.OPENAI_PRE_L2_REJECT_DOMAINS,
+            "api.segment.io",
+            "cdn.segment.com",
+            "miaozhen.com",
+            "googlesyndication-cn.com",
+            rc.FLCLASH_NCSI_IPV6_REJECT[0],  # ipv6.msftconnecttest.com
+            "sdk.e.qq.com",
+            "ios.bugly.qq.com",
+            rc.SR_PCDN_NOISE_EXACT[0],  # stun.chat.bilibili.com
+            "oslogs.umeng.com",
+            rc.SR_PCDN_NOISE_EXACT[8],  # vc-brain-lf.ndcpp.com
+            rc.LAYER3_EXACT_REJECT_DOMAINS[0],  # status-ipv6.jpush.cn
+            rc.LAYER3_EXACT_REJECT_DOMAINS[4],  # api-c.dutils.com
+            "cnlogs.umengcloud.com",
+            "dvzqy5r8qco96.v1d.pkoplink.com",
+            "api-access.pangolin-sdk-toutiao.com",
+            "csjplatform.com",
+            "iot-hub-prod-az1.plovercrest.com",
+            "f768s02.pureniox.com",
+            "aiaijkl44zmzxd2f.0kkkkkt.com",
+            "4m707aq.auraex.cn",
+            *rc.LAYER3_EXACT_REJECT_DOMAINS[9:],
+            "collect.wpsmail.net",
+        )
+    )
 )
 
 _LOG_MATCH_RE = re.compile(r"\[TCP\] .+ --> ([^ ]+)(?: \([^)]+\))? match (.+?) using ([^\r\n\"]+)")
 _GEOIP_DB_URL = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"
 _ASN_DB_URL = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
-
-
-def _strip_comments_and_quotes(val: str) -> str:
-    s = val.split("#", 1)[0].strip()
-    return s.strip("\"'")
 
 
 def extract_provider_urls(yaml_text: str) -> dict[str, tuple[str, str]]:
@@ -208,9 +211,9 @@ def extract_provider_urls(yaml_text: str) -> dict[str, tuple[str, str]]:
             cur_url = ""
             cur_path = ""
         elif cur_name and s.startswith("url:"):
-            cur_url = _strip_comments_and_quotes(s.split(":", 1)[1])
+            cur_url = strip_comments_and_quotes(s.split(":", 1)[1])
         elif cur_name and s.startswith("path:"):
-            cur_path = _strip_comments_and_quotes(s.split(":", 1)[1])
+            cur_path = strip_comments_and_quotes(s.split(":", 1)[1])
 
     if in_prov and cur_name and cur_url:
         out[cur_name] = (cur_url, cur_path or f"./ruleset/{cur_name}.yaml")
@@ -325,7 +328,7 @@ def build_safe_runtime_yaml(src_text: str, test_port: int, ctrl_addr: str, secre
         stripped = raw.strip()
         if stripped and not raw[0].isspace() and ":" in raw:
             top_key = raw.split(":", 1)[0].strip()
-            top_val = _strip_comments_and_quotes(raw.split(":", 1)[1])
+            top_val = strip_comments_and_quotes(raw.split(":", 1)[1])
             if in_tun and not tun_enable_set and tun_header_idx >= 0:
                 out.insert(tun_header_idx + 1, "    enable: false")
                 tun_enable_set = True
@@ -461,21 +464,6 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _yaml_section_has_enable_true(yaml_text: str, section: str) -> bool:
-    """Return True if the specified top-level YAML block contains `enable: true`."""
-    in_section = False
-    for raw in yaml_text.splitlines():
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        if not raw[0].isspace() and ":" in raw:
-            in_section = raw.split(":", 1)[0].strip() == section
-            continue
-        if in_section and re.match(r"^\s+enable\s*:\s*true\b", raw):
-            return True
-    return False
-
-
 def verify_runtime(
     config_path: pathlib.Path,
     mihomo_bin: str,
@@ -516,9 +504,9 @@ def verify_runtime(
         runtime_yaml = build_safe_runtime_yaml(src_text, test_port, ctrl_addr, secret)
 
         # Sanity assert dns.enable and sniffer.enable were NOT accidentally flipped off
-        if _yaml_section_has_enable_true(src_text, "dns") and not _yaml_section_has_enable_true(runtime_yaml, "dns"):
+        if yaml_section_has_enable_true(src_text, "dns") and not yaml_section_has_enable_true(runtime_yaml, "dns"):
             raise RuntimeError("Safety guard tripped: dns.enable: true missing in runtime YAML")
-        if _yaml_section_has_enable_true(src_text, "sniffer") and not _yaml_section_has_enable_true(runtime_yaml, "sniffer"):
+        if yaml_section_has_enable_true(src_text, "sniffer") and not yaml_section_has_enable_true(runtime_yaml, "sniffer"):
             raise RuntimeError("Safety guard tripped: sniffer.enable: true missing in runtime YAML")
 
         runtime_file = workdir / "runtime.yaml"

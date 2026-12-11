@@ -27,20 +27,22 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from audit_subscription import (  # noqa: E402
-    AUTO_TEST_GROUP_TYPES,
-    _extract_proxy_entries,
-    _extract_proxy_group_names,
-    _extract_yaml_top_blocks,
-    _parse_proxy_group_entries,
-    _parse_proxy_provider_entries,
-    _replace_flow_bracket_list,
-    _split_inline_comment,
-    _strip_inline_comment,
     audit_flclash,
     audit_shadowrocket,
     format_report,
 )
 from dlc_catalog import DlcCatalog, DlcEntry, fetch_dlc_plain  # noqa: E402
+from yaml_utils import (  # noqa: E402
+    AUTO_TEST_GROUP_TYPES,
+    extract_proxy_entries,
+    extract_proxy_group_names,
+    extract_yaml_top_blocks,
+    parse_proxy_group_entries,
+    parse_proxy_provider_entries,
+    replace_flow_bracket_list,
+    split_inline_comment,
+    strip_inline_comment,
+)
 from rule_catalog import (  # noqa: E402
     AI_PROTECTED_EXACT,
     AI_PROTECTED_SUFFIXES,
@@ -78,6 +80,7 @@ from rule_catalog import (  # noqa: E402
     FLCLASH_TENCENT_UDP_PROCESSES,
     GOOGLE_AI_AND_PARENT_SUFFIXES,
     GOOGLE_AI_KEYWORDS,
+    GOOGLE_PRE_L2_REJECT_DOMAINS,
     LAN_EXACT_DOMAINS,
     LAN_IPV4_CIDRS,
     LAN_IPV6_CIDRS,
@@ -105,7 +108,6 @@ from rule_catalog import (  # noqa: E402
     OTHER_AI_SUFFIXES,
     OVERSEAS_PROXY_DELTA_DOMAINS,
     PLATFORM_44_LOG_VERIFIED_DELTAS,
-    SCHEME_B_GOOGLE_REJECT_DOMAINS,
     SR_GENERAL_LINES,
     SR_PCDN_NOISE_EXACT,
     SR_PCDN_NOISE_KEYWORDS,
@@ -261,7 +263,7 @@ def _prepare_dlc_bundles(dlc: DlcCatalog, apple_mode: str) -> dict[str, object]:
     # 1) Pre-L2 pinpoint REJECT set (only curated 5-vendor telemetry + Safari guard; no DLC/google@ads pull)
     pre_l2_and_l3_exact = (
         set(OPENAI_PRE_L2_REJECT_DOMAINS)
-        | set(SCHEME_B_GOOGLE_REJECT_DOMAINS)
+        | set(GOOGLE_PRE_L2_REJECT_DOMAINS)
         | set(META_PRE_L2_REJECT_DOMAINS)
         | set(LAYER3_TELEMETRY_REJECT_DOMAINS)
         | set(LAYER3_EXACT_REJECT_DOMAINS)
@@ -568,7 +570,7 @@ def _emit_all_layers(
         emitter.add(typ, val, proxy_target, "L2.2")
 
     emitter.comment("--- 2.3 Google AI 及 Google 母域（前置拦截 Google 精准遥测 + Safari 安全浏览技术防护，放行全部 Google 商业广告） ---")
-    for g_rej in SCHEME_B_GOOGLE_REJECT_DOMAINS:
+    for g_rej in GOOGLE_PRE_L2_REJECT_DOMAINS:
         emitter.add("DOMAIN", g_rej, "REJECT", "L2.3-TelemetryPin")
     for suf in GOOGLE_AI_AND_PARENT_SUFFIXES:
         emitter.add("DOMAIN-SUFFIX", suf, proxy_target, "L2.3")
@@ -944,7 +946,7 @@ _PRIMARY_GROUP_NEGATIVE_HINTS = (
 
 
 def _detect_primary_select_group(group_lines: list[tuple[int, str]]) -> str | None:
-    entries = _parse_proxy_group_entries(group_lines)
+    entries = parse_proxy_group_entries(group_lines)
     select_candidates = [e for e in entries if e["type"] == "select" and not _is_action_container(e["proxies"])]
     if select_candidates:
         def _score(idx_entry: tuple[int, dict]) -> tuple[int, int]:
@@ -977,7 +979,7 @@ def _detect_primary_select_group(group_lines: list[tuple[int, str]]) -> str | No
     for entry in entries:
         if entry["type"] == "select":
             return entry["name"]
-    names = sorted(_extract_proxy_group_names(group_lines))
+    names = sorted(extract_proxy_group_names(group_lines))
     return names[0] if names else None
 
 
@@ -1016,7 +1018,7 @@ def _render_hardened_group_lines(
     is_auto = (entry["type"] in AUTO_TEST_GROUP_TYPES) and not force_select
 
     def _upgrade_line(text: str) -> str:
-        code, comment = _split_inline_comment(text)
+        code, comment = split_inline_comment(text)
         code = re.sub(
             r"""((?:^|\s|[,{])url\s*:\s*['"]?)http://([^\s'"#},]+)""",
             r"\1https://\2",
@@ -1032,7 +1034,7 @@ def _render_hardened_group_lines(
     if entry["is_flow"]:
         line = _upgrade_line(entry["lines"][0])
         if force_select:
-            code, comment = _split_inline_comment(line)
+            code, comment = split_inline_comment(line)
             code = re.sub(
                 r"""((?:^|\s|[,{])type\s*:\s*)(?:"[^"]*"|'[^']*'|[^,}\s]+)""",
                 r"\1select",
@@ -1043,9 +1045,9 @@ def _render_hardened_group_lines(
             line = f"{code}{comment}"
         if proxies_changed and entry["proxy_raws"] is not None:
             joined = ", ".join(entry["proxy_raws"])
-            line = _replace_flow_bracket_list(line, "proxies", f"[{joined}]")
+            line = replace_flow_bracket_list(line, "proxies", f"[{joined}]")
         if is_auto:
-            code, comment = _split_inline_comment(line)
+            code, comment = split_inline_comment(line)
             if re.search(r"(?:^|\s|[,{])lazy\s*:", code):
                 code = re.sub(r"((?:^|\s|[,{])lazy\s*:\s*)(?:true|false)", r"\1true", code, flags=re.I)
             else:
@@ -1062,11 +1064,11 @@ def _render_hardened_group_lines(
     while raw_lines and not raw_lines[-1].strip():
         trailing_blanks.insert(0, raw_lines.pop())
 
-    first_clean = _strip_inline_comment(raw_lines[0])
+    first_clean = strip_inline_comment(raw_lines[0])
     head_indent = len(first_clean) - len(first_clean.lstrip())
     key_indent = head_indent + 2
     for rl in raw_lines[1:]:
-        cl = _strip_inline_comment(rl)
+        cl = strip_inline_comment(rl)
         st = cl.strip()
         if st and not st.startswith("-") and ":" in st:
             key_indent = len(cl) - len(cl.lstrip())
@@ -1080,7 +1082,7 @@ def _render_hardened_group_lines(
     proxies_indent: int | None = None
 
     for line_idx, rl in enumerate(raw_lines):
-        cl = _strip_inline_comment(rl)
+        cl = strip_inline_comment(rl)
         st = cl.strip()
         ind = len(cl) - len(cl.lstrip()) if st else 0
 
@@ -1103,7 +1105,7 @@ def _render_hardened_group_lines(
                 tail = m_px.group(2).strip()
                 item_ind = key_indent + 2
                 for nxt in raw_lines[line_idx + 1 :]:
-                    ncl = _strip_inline_comment(nxt)
+                    ncl = strip_inline_comment(nxt)
                     nst = ncl.strip()
                     if nst.startswith("-"):
                         item_ind = len(ncl) - len(ncl.lstrip())
@@ -1111,9 +1113,9 @@ def _render_hardened_group_lines(
                 if tail.startswith("["):
                     joined = ", ".join(entry["proxy_raws"])
                     if "]" in tail:
-                        rendered.append(_replace_flow_bracket_list(rl, None, f"[{joined}]"))
+                        rendered.append(replace_flow_bracket_list(rl, None, f"[{joined}]"))
                     else:
-                        code, comment = _split_inline_comment(rl)
+                        code, comment = split_inline_comment(rl)
                         bpos = code.find("[")
                         rendered.append(f"{code[:bpos]}[{joined}]{comment}")
                         skipping_multiline_flow = True
@@ -1127,11 +1129,11 @@ def _render_hardened_group_lines(
 
         up = _upgrade_line(rl)
         if force_select and re.match(r"^\s*(?:-\s+)?type\s*:", cl):
-            code, comment = _split_inline_comment(up)
+            code, comment = split_inline_comment(up)
             code = re.sub(r"^(\s*(?:-\s+)?type\s*:\s*).*$", r"\1select", code, flags=re.I)
             up = f"{code}{comment}"
         if is_auto and re.match(r"^\s*lazy\s*:", cl):
-            code, comment = _split_inline_comment(up)
+            code, comment = split_inline_comment(up)
             code = re.sub(r"^(\s*lazy\s*:\s*).*$", r"\1true", code, flags=re.I)
             up = f"{code}{comment}"
             seen_lazy = True
@@ -1156,7 +1158,7 @@ def _harden_flclash_proxy_groups(
 ) -> list[str]:
     if not group_lines:
         return []
-    entries = _parse_proxy_group_entries(group_lines)
+    entries = parse_proxy_group_entries(group_lines)
     if not entries:
         return [
             re.sub(
@@ -1326,7 +1328,7 @@ def _harden_flclash_proxy_providers(
         hc_disabled = False
 
     for _, raw in provider_lines[1:]:
-        code, comment = _split_inline_comment(raw)
+        code, comment = split_inline_comment(raw)
         s = code.strip()
         if not s:
             out.append(raw)
@@ -1386,7 +1388,7 @@ def _harden_flclash_proxies(proxy_lines: list[tuple[int, str]]) -> list[str]:
     """Ensure VLESS nodes explicitly enable packet-encoding: xudp while preserving comments and order."""
     if not proxy_lines:
         return []
-    entries = _extract_proxy_entries(proxy_lines)
+    entries = extract_proxy_entries(proxy_lines)
     if not entries:
         return [raw for _, raw in proxy_lines]
 
@@ -1403,7 +1405,7 @@ def _harden_flclash_proxies(proxy_lines: list[tuple[int, str]]) -> list[str]:
         lines = list(e["lines"])
         if e["type"] == "vless" and e["packet_encoding"] != "xudp":
             if e["is_flow"]:
-                code, comment = _split_inline_comment(lines[0])
+                code, comment = split_inline_comment(lines[0])
                 if e["packet_encoding"]:
                     code = re.sub(
                         r"""(\bpacket-encoding\s*:\s*)(?:"[^"]*"|'[^']*'|[^,}\s]+)""",
@@ -1423,7 +1425,7 @@ def _harden_flclash_proxies(proxy_lines: list[tuple[int, str]]) -> list[str]:
                         updated += 1
             elif e["packet_encoding_line_idx"] is not None:
                 pidx = e["packet_encoding_line_idx"]
-                code, comment = _split_inline_comment(lines[pidx])
+                code, comment = split_inline_comment(lines[pidx])
                 code = re.sub(
                     r"^(\s*(?:-\s+)?packet-encoding\s*:\s*).*$",
                     r"\1xudp",
@@ -1593,8 +1595,8 @@ def build_flclash(
 ) -> int:
     """Build a pure-DLC single-file FlClash/Mihomo .yaml keeping ONLY proxies, optional proxy-providers, and proxy-groups from --base."""
     raw_lines = base_yaml.read_text(encoding="utf-8", errors="replace").splitlines()
-    blocks = _extract_yaml_top_blocks(raw_lines)
-    defined_groups = _extract_proxy_group_names(blocks.get("proxy-groups", []))
+    blocks = extract_yaml_top_blocks(raw_lines)
+    defined_groups = extract_proxy_group_names(blocks.get("proxy-groups", []))
     if not defined_groups:
         raise ValueError("Base YAML must declare at least one group in 'proxy-groups:'")
     target_group = proxy_group or _detect_primary_select_group(blocks.get("proxy-groups", []))
@@ -1626,8 +1628,8 @@ def build_flclash(
         bundles=bundles,
         apple_mode=apple_mode,
     )
-    raw_proxy_entries = _extract_proxy_entries(blocks.get("proxies", []))
-    raw_provider_entries = _parse_proxy_provider_entries(blocks.get("proxy-providers", []))
+    raw_proxy_entries = extract_proxy_entries(blocks.get("proxies", []))
+    raw_provider_entries = parse_proxy_provider_entries(blocks.get("proxy-providers", []))
     referenced_relay_groups = {
         e["dialer_proxy"] for e in raw_proxy_entries if e.get("dialer_proxy")
     } | {

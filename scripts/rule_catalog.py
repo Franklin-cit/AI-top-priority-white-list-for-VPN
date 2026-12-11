@@ -4,7 +4,7 @@
 Contains zero personal credentials, node addresses, or subscription URLs.
 All backbone classification is driven by v2fly/domain-list-community (via dlc_catalog.py);
 this module holds only Layer 0/1/1.5 templates, Layer 2 essential AI companions, Layer 3
-telemetry/PCDN/Scheme-B guards, platform-specific Apple/Microsoft exceptions, and slim
+telemetry/PCDN/5-vendor guards, platform-specific Apple/Microsoft exceptions, and slim
 local Delta lists automatically subtracted against the latest DLC snapshot at build time.
 """
 
@@ -34,7 +34,7 @@ SR_GENERAL_LINES = (
     "fallback-dns-server = https://223.6.6.6/dns-query#no-h3",
     "dns-direct-fallback-proxy = false",
     "hijack-dns = *:53",
-    "block-quic = all-proxy",
+    "block-quic = always-allow",
     "always-real-ip = *.lan, *.local, localhost, *.localhost, *.home.arpa, "
     "*.msftconnecttest.com, *.msftncsi.com, *.srv.nintendo.net, "
     "*.stun.playstation.net, xbox.*.microsoft.com, *.xboxlive.com",
@@ -93,6 +93,8 @@ FLCLASH_SNIFFER_SKIP = (
     "dns.weixin.qq.com.cn",
     "paydns.wechatpay.cn",
     "conna.gj.qq.com",
+    "connb.gj.qq.com",
+    "connc.gj.qq.com",
     "oth.eve.mdt.qq.com",
     "masterconn2.qq.com",
 )
@@ -210,13 +212,13 @@ ANTHROPIC_EXACT_DOMAINS = ()
 
 # Google pinpoint telemetry & Safari Safe Browsing technical guard above Layer 2.3
 # Commercial Google ads pass through via Google parent proxy rules; video-stats stays PROXY.
-SCHEME_B_GOOGLE_REJECT_DOMAINS = (
+GOOGLE_PRE_L2_REJECT_DOMAINS = (
     "firebaselogging-pa.googleapis.com",
     "crashlyticsreports-pa.googleapis.com",
     "clientmetrics-pa.googleapis.com",
     "proxy-safebrowsing.googleapis.com",
 )
-SCHEME_B_EXEMPT_DOMAINS = ("video-stats.video.google.com",)
+GOOGLE_EXEMPT_DOMAINS = ("video-stats.video.google.com",)
 
 GOOGLE_AI_AND_PARENT_SUFFIXES = (
     "gemini.google.com",
@@ -431,6 +433,7 @@ LAYER3_AD_EXEMPT_DOMAINS = (
     "mpush.qq.com",
     "cloudpush.iqiyi.com",
     "mipcache.bdstatic.com",
+    "i.snssdk.com",
 )
 
 SR_PCDN_NOISE_EXACT = (
@@ -457,7 +460,6 @@ SR_PCDN_NOISE_SUFFIXES = (
     "szbdyd.com",
     "pkoplink.com",
     "wmzfylgdsz.com",
-    "qrstuvwxyzab.com",
     "ydycdn.com",
     "zzcdnx.com",
     "nexusedgeio.com",
@@ -466,11 +468,12 @@ SR_PCDN_NOISE_SUFFIXES = (
     "qtaeixd.com",
     "bvgtm.com",
     "cjjd14.com",
-    "bdgp.cc",
     "cfogc.com",
     "ak005.com",
-    "ankltoken.com",
-    "yingt.fun",
+    "plovercrest.com",
+    "pureniox.com",
+    "0kkkkkt.com",
+    "auraex.cn",
 )
 SR_PCDN_NOISE_KEYWORDS = (
     "live-p2p-tracker",
@@ -726,6 +729,10 @@ CN_DOMESTIC_DELTA_SUFFIXES = (
     "weshineapp.com",
     "123clouddrive.net",
     "qnqcdn.net",
+    "ankltoken.com",
+    "qrstuvwxyzab.com",
+    "bdgp.cc",
+    "yingt.fun",
 )
 
 BYTEDANCE_CN_DELTA_SUFFIXES = (
@@ -828,6 +835,10 @@ EXPECTED_SR_DOMESTIC_NON_CN = (
     "weshineapp.com",
     "123clouddrive.net",
     "qnqcdn.net",
+    "ankltoken.com",
+    "qrstuvwxyzab.com",
+    "bdgp.cc",
+    "yingt.fun",
 )
 
 EXPECTED_CRYPTO_PROXY_AUDIT = ("binance.com", "okx.com", "bybit.com", "coinbase.com", "oklink.com")
@@ -845,7 +856,7 @@ EXPECTED_CN_DOMESTIC_AI_AUDIT = (
 EXPECTED_RELOCATED_PROXY_AUDIT = ("alibabacloud.com", "cnpmjs.org", "zoom.us", "ieee.org")
 EXPECTED_TELEMETRY_REJECT_AUDIT = (
     *OPENAI_PRE_L2_REJECT_DOMAINS,
-    *SCHEME_B_GOOGLE_REJECT_DOMAINS,
+    *GOOGLE_PRE_L2_REJECT_DOMAINS,
     *META_PRE_L2_REJECT_DOMAINS,
     *LAYER3_TELEMETRY_REJECT_DOMAINS,
     "app-measurement.com",
